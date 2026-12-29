@@ -1,5 +1,12 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, signOut as firebaseSignOut, type User as FirebaseUser } from 'firebase/auth';
+import { Capacitor } from '@capacitor/core';
+import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
+import {
+  deleteUser,
+  onAuthStateChanged,
+  signOut as firebaseSignOut,
+  type User as FirebaseUser,
+} from 'firebase/auth';
 import {
   addDoc,
   arrayRemove,
@@ -67,6 +74,7 @@ interface AppContextValue {
   needsOnboarding: boolean;
   completeOnboarding: (profile: UserProfile) => void;
   signOut: () => Promise<void>;
+  deleteAccount: () => Promise<void>;
 
   activeTab: NavTab;
   setActiveTab: (tab: NavTab) => void;
@@ -308,9 +316,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const signOut = useCallback(async () => {
     if (!auth) return;
+    if (Capacitor.isNativePlatform()) {
+      await FirebaseAuthentication.signOut().catch(() => {});
+    }
     await firebaseSignOut(auth);
     showToast('Signed out', 'slate');
   }, [showToast]);
+
+  const deleteAccount = useCallback(async () => {
+    if (!auth || !db || !auth.currentUser) return;
+    const uid = auth.currentUser.uid;
+    const handle = currentUser?.username;
+    try {
+      if (handle) {
+        await deleteDoc(doc(db, 'usernames', handle)).catch(() => {});
+      }
+      await deleteDoc(doc(db, 'users', uid)).catch(() => {});
+      await deleteUser(auth.currentUser);
+      if (Capacitor.isNativePlatform()) {
+        await FirebaseAuthentication.signOut().catch(() => {});
+      }
+      setCurrentUser(null);
+      setNeedsOnboarding(false);
+      showToast('Account deleted permanently', 'slate');
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'auth/requires-recent-login') {
+        showToast('Please sign out, sign back in, and try deleting again.', 'gold');
+      } else {
+        showToast((err as Error).message || 'Could not delete account', 'slate');
+      }
+      throw err;
+    }
+  }, [currentUser?.username, showToast]);
 
   // Real-time Firestore listeners (single-field queries ONLY — zero composite indexes)
   useEffect(() => {
@@ -1401,6 +1439,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         needsOnboarding,
         completeOnboarding,
         signOut,
+        deleteAccount,
         activeTab,
         setActiveTab,
         activeChatId,

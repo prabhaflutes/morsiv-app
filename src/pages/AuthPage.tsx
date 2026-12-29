@@ -1,13 +1,13 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
 import {
   GoogleAuthProvider,
-  RecaptchaVerifier,
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
+  signInWithCredential,
   signInWithEmailAndPassword,
-  signInWithPhoneNumber,
   signInWithPopup,
-  type ConfirmationResult,
 } from 'firebase/auth';
 import {
   AlertCircle,
@@ -16,13 +16,12 @@ import {
   Library,
   Lock,
   Mail,
-  Phone,
   ShieldCheck,
 } from 'lucide-react';
 import { APP_NAME, APP_TAGLINE } from '../config/brand';
 import { auth, isFirebaseConfigured, missingFirebaseVars } from '../services/firebase';
 
-type AuthMode = 'options' | 'email' | 'phone';
+type AuthMode = 'options' | 'email';
 
 function friendlyAuthError(err: unknown): string {
   const code = (err as { code?: string })?.code ?? '';
@@ -30,7 +29,7 @@ function friendlyAuthError(err: unknown): string {
     case 'auth/popup-blocked':
       return 'Popup was blocked by your browser. Please allow popups for this site and try again.';
     case 'auth/popup-closed-by-user':
-      return 'Sign-in popup was closed before completing.';
+      return 'Sign-in was canceled before completing.';
     case 'auth/unauthorized-domain':
       return 'This domain is not authorized in Firebase Console → Authentication → Settings → Authorized domains.';
     case 'auth/invalid-credential':
@@ -43,14 +42,8 @@ function friendlyAuthError(err: unknown): string {
       return 'Please choose a password with at least 6 characters.';
     case 'auth/invalid-email':
       return 'Please enter a valid email address.';
-    case 'auth/billing-not-enabled':
-    case 'auth/quota-exceeded':
-    case 'auth/operation-not-allowed':
-      return 'Live SMS sign-in requires Firebase billing or an enabled Phone provider. You can test immediately with Firebase Console test phone numbers, or continue with Google / Email.';
     case 'auth/too-many-requests':
       return 'Too many attempts right now. Please wait a minute and try again.';
-    case 'auth/invalid-verification-code':
-      return 'That 6-digit OTP code looks incorrect. Please double-check and retry.';
     default:
       return (err as { message?: string })?.message || 'Sign-in failed. Please try again.';
   }
@@ -61,21 +54,9 @@ export const AuthPage: React.FC = () => {
   const [isSignUp, setIsSignUp] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [countryCode, setCountryCode] = useState('+91');
-  const [phoneNumber, setPhoneNumber] = useState('');
-  const [otp, setOtp] = useState('');
-  const [confirmation, setConfirmation] = useState<ConfirmationResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const recaptchaRef = useRef<RecaptchaVerifier | null>(null);
-
-  useEffect(() => {
-    return () => {
-      recaptchaRef.current?.clear();
-      recaptchaRef.current = null;
-    };
-  }, []);
 
   const handleGoogleSignIn = async () => {
     if (!auth) return;
@@ -83,9 +64,19 @@ export const AuthPage: React.FC = () => {
     setError(null);
     setNotice(null);
     try {
-      const provider = new GoogleAuthProvider();
-      provider.setCustomParameters({ prompt: 'select_account' });
-      await signInWithPopup(auth, provider);
+      if (Capacitor.isNativePlatform()) {
+        const result = await FirebaseAuthentication.signInWithGoogle();
+        const idToken = result.credential?.idToken;
+        if (!idToken) {
+          throw new Error('Google Sign-In did not return an ID token. Verify google-services.json and SHA-1 fingerprint.');
+        }
+        const credential = GoogleAuthProvider.credential(idToken);
+        await signInWithCredential(auth, credential);
+      } else {
+        const provider = new GoogleAuthProvider();
+        provider.setCustomParameters({ prompt: 'select_account' });
+        await signInWithPopup(auth, provider);
+      }
     } catch (err) {
       setError(friendlyAuthError(err));
     } finally {
@@ -131,62 +122,8 @@ export const AuthPage: React.FC = () => {
     }
   };
 
-  const ensureRecaptcha = (): RecaptchaVerifier => {
-    if (!auth) throw new Error('Firebase Auth is not initialized.');
-    if (!recaptchaRef.current) {
-      recaptchaRef.current = new RecaptchaVerifier(auth, 'morsiv-recaptcha-container', {
-        size: 'invisible',
-      });
-    }
-    return recaptchaRef.current;
-  };
-
-  const handleSendOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!auth) return;
-    const digits = phoneNumber.replace(/\D/g, '');
-    if (digits.length < 7) {
-      setError('Please enter a valid mobile number.');
-      return;
-    }
-    const fullNumber = `${countryCode.startsWith('+') ? countryCode : `+${countryCode}`}${digits}`;
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const verifier = ensureRecaptcha();
-      const result = await signInWithPhoneNumber(auth, fullNumber, verifier);
-      setConfirmation(result);
-      setNotice(`6-digit OTP sent to ${fullNumber}.`);
-    } catch (err) {
-      recaptchaRef.current?.clear();
-      recaptchaRef.current = null;
-      setError(friendlyAuthError(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleVerifyOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!confirmation) return;
-    if (otp.trim().length !== 6) {
-      setError('Enter the 6-digit verification code.');
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    try {
-      await confirmation.confirm(otp.trim());
-    } catch (err) {
-      setError(friendlyAuthError(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
-    <div className="flex min-h-[100dvh] w-full flex-col justify-between bg-gradient-to-b from-[#FBF8F3] via-white to-[#F4F5F7] px-5 py-8">
+    <div className="safe-top safe-bottom flex min-h-[100dvh] w-full flex-col justify-between bg-gradient-to-b from-[#FBF8F3] via-white to-[#F4F5F7] px-5 py-8">
       {/* Top Brand Mark */}
       <div className="pt-4 text-center">
         <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-[22px] bg-[#0EA5A4] shadow-[0_12px_28px_-8px_rgba(14,165,164,0.45)]">
@@ -207,8 +144,8 @@ export const AuthPage: React.FC = () => {
               <div>
                 <p className="font-bold">Firebase setup required</p>
                 <p className="mt-0.5 leading-relaxed text-amber-800">
-                  Add your Vite env variables to <code className="font-mono">.env.local</code> or
-                  Vercel Project Settings to enable real sign-in:
+                  Add your Vite env variables to <code className="font-mono">.env.local</code>,
+                  Vercel, or GitHub Secrets to enable real sign-in:
                 </p>
                 <ul className="mt-1.5 list-disc space-y-0.5 pl-4 font-mono text-[10.5px] text-amber-900">
                   {missingFirebaseVars.map((v) => (
@@ -240,7 +177,7 @@ export const AuthPage: React.FC = () => {
               Sign in or create your space
             </h2>
 
-            {/* Google */}
+            {/* Continue with Google (Native on Android, Popup on Web) */}
             <button
               type="button"
               disabled={busy || !isFirebaseConfigured}
@@ -268,21 +205,6 @@ export const AuthPage: React.FC = () => {
               Continue with Google
             </button>
 
-            {/* Phone OTP */}
-            <button
-              type="button"
-              disabled={busy || !isFirebaseConfigured}
-              onClick={() => {
-                setMode('phone');
-                setError(null);
-                setNotice(null);
-              }}
-              className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#0EA5A4] px-4 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-[#0B8786] active:scale-[0.98] disabled:opacity-50"
-            >
-              <Phone className="h-4 w-4" />
-              Continue with Phone (OTP)
-            </button>
-
             {/* Email & Password */}
             <button
               type="button"
@@ -292,10 +214,10 @@ export const AuthPage: React.FC = () => {
                 setError(null);
                 setNotice(null);
               }}
-              className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#F4F5F7] px-4 py-3 text-sm font-bold text-[#1F2937] transition hover:bg-slate-200/80 active:scale-[0.98] disabled:opacity-50"
+              className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#0EA5A4] px-4 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-[#0B8786] active:scale-[0.98] disabled:opacity-50"
             >
               <Mail className="h-4 w-4" />
-              Continue with Email & Password
+              Continue with Email &amp; Password
             </button>
           </div>
         )}
@@ -311,6 +233,7 @@ export const AuthPage: React.FC = () => {
                   setNotice(null);
                 }}
                 className="rounded-full p-1 text-slate-500 hover:bg-[#F4F5F7]"
+                aria-label="Back to sign-in methods"
               >
                 <ArrowLeft className="h-4 w-4" />
               </button>
@@ -379,97 +302,11 @@ export const AuthPage: React.FC = () => {
           </form>
         )}
 
-        {mode === 'phone' && (
-          <div className="space-y-3">
-            <div className="mb-1 flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('options');
-                  setConfirmation(null);
-                  setOtp('');
-                  setError(null);
-                  setNotice(null);
-                }}
-                className="rounded-full p-1 text-slate-500 hover:bg-[#F4F5F7]"
-              >
-                <ArrowLeft className="h-4 w-4" />
-              </button>
-              <h2 className="text-sm font-extrabold text-[#1F2937]">
-                {confirmation ? 'Enter 6-digit OTP' : 'Sign In with Phone'}
-              </h2>
-            </div>
-
-            {!confirmation ? (
-              <form onSubmit={handleSendOtp} className="space-y-3">
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={countryCode}
-                    onChange={(e) => setCountryCode(e.target.value)}
-                    className="w-20 rounded-2xl border border-slate-200 bg-[#F4F5F7] px-3 py-2.5 text-center text-sm font-bold text-[#1F2937] outline-none focus:border-[#0EA5A4] focus:bg-white"
-                    aria-label="Country code"
-                  />
-                  <input
-                    type="tel"
-                    required
-                    value={phoneNumber}
-                    onChange={(e) => setPhoneNumber(e.target.value)}
-                    placeholder="98765 43210"
-                    className="flex-1 rounded-2xl border border-slate-200 bg-[#F4F5F7] px-3.5 py-2.5 text-sm font-medium text-[#1F2937] outline-none focus:border-[#0EA5A4] focus:bg-white"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="w-full rounded-2xl bg-[#0EA5A4] py-3 text-sm font-bold text-white shadow-sm disabled:opacity-50"
-                >
-                  {busy ? 'Sending OTP…' : 'Send OTP'}
-                </button>
-                <p className="text-[11px] leading-relaxed text-slate-500">
-                  Tip: Works immediately with Firebase test numbers while live SMS billing is off.
-                </p>
-              </form>
-            ) : (
-              <form onSubmit={handleVerifyOtp} className="space-y-3">
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={6}
-                  required
-                  value={otp}
-                  onChange={(e) => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                  placeholder="• • • • • •"
-                  className="w-full rounded-2xl border border-slate-200 bg-[#F4F5F7] px-4 py-3 text-center text-lg font-extrabold tracking-[0.4em] text-[#1F2937] outline-none focus:border-[#0EA5A4] focus:bg-white"
-                />
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="w-full rounded-2xl bg-[#0EA5A4] py-3 text-sm font-bold text-white shadow-sm disabled:opacity-50"
-                >
-                  {busy ? 'Verifying…' : 'Verify & Continue'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setConfirmation(null);
-                    setOtp('');
-                    setNotice(null);
-                  }}
-                  className="w-full py-1 text-center text-xs font-semibold text-slate-500 hover:underline"
-                >
-                  Change phone number
-                </button>
-              </form>
-            )}
-          </div>
-        )}
-
         {/* Privacy promise line */}
         <div className="mt-5 flex items-start gap-2 rounded-2xl bg-[#FBF8F3] px-3 py-2.5 text-[11px] leading-snug text-slate-600">
           <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0EA5A4]" />
           <span>
-            Your phone number &amp; email stay private — friends only find you by{' '}
+            Zero phone numbers required — your email stays private, and friends only find you by{' '}
             <strong className="text-[#1F2937]">@username</strong> or{' '}
             <strong className="text-[#1F2937]">#ID</strong>.
           </span>
@@ -481,8 +318,6 @@ export const AuthPage: React.FC = () => {
         <ShieldCheck className="h-3.5 w-3.5 text-[#0EA5A4]" />
         <span>Phone-free public identity on {APP_NAME}</span>
       </div>
-
-      <div id="morsiv-recaptcha-container" />
     </div>
   );
 };

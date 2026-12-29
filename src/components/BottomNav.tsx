@@ -18,7 +18,7 @@ const ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ clas
 export const BottomNav: React.FC<BottomNavProps> = ({ activeTab, onSelect, overlay }) => (
   <nav
     aria-label="Primary navigation"
-    className={`pointer-events-none fixed right-0 bottom-0 left-0 z-30 mx-auto max-w-md px-3 pb-3 sm:pb-6 ${
+    className={`pointer-events-none safe-bottom-nav fixed right-0 bottom-0 left-0 z-30 mx-auto max-w-md px-3 sm:pb-6 ${
       overlay ? '' : ''
     }`}
   >

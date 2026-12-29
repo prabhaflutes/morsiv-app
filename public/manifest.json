@@ -1,0 +1,18 @@
+{
+  "name": "Morsiv",
+  "short_name": "Morsiv",
+  "description": "Messaging, calling, live Co-Scroll feeds, and shareable Dual-Mode Virtual Libraries.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FFFFFF",
+  "theme_color": "#0EA5A4",
+  "orientation": "portrait",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

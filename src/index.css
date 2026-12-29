@@ -1,0 +1,167 @@
+@import "tailwindcss";
+
+@theme {
+  --color-canvas: #FFFFFF;
+  --color-surface: #F4F5F7;
+  --color-ink: #1F2937;
+  --color-teal: #0EA5A4;
+  --color-teal-dark: #0B8786;
+  --color-teal-soft: #E6F6F6;
+  --color-sage: #7A9A7E;
+  --color-gold: #EAB308;
+  --color-coral: #E07A5F;
+  --color-oak: #D6B38C;
+  --color-oak-dark: #B68F66;
+  --color-oak-edge: #9F7851;
+  --color-cream: #FBF8F3;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-serif: "Fraunces", ui-serif, Georgia, serif;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: #ECEEEF;
+    color: #1F2937;
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overscroll-behavior: none;
+  }
+
+  button,
+  [role="button"] {
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Sunlit cream plaster wall & oak shelf textures */
+.library-wall {
+  background:
+    radial-gradient(ellipse 90% 45% at 15% 0%, rgba(255, 248, 224, 0.92), transparent 65%),
+    radial-gradient(ellipse 70% 50% at 90% 10%, rgba(255, 244, 214, 0.55), transparent 65%),
+    linear-gradient(180deg, #FDFBF7 0%, #FBF8F3 52%, #F4EEE3 100%);
+}
+
+.oak-plank {
+  background:
+    linear-gradient(180deg, #E2C39E 0%, #D6B38C 32%, #C79F74 78%, #A67E54 100%);
+  box-shadow:
+    inset 0 2px 0 rgba(255, 248, 232, 0.55),
+    inset 0 -3px 6px rgba(105, 72, 38, 0.25),
+    0 10px 18px -6px rgba(92, 62, 31, 0.28);
+}
+
+.oak-recess {
+  background:
+    linear-gradient(180deg, rgba(168, 134, 96, 0.16) 0%, rgba(251, 248, 243, 0.35) 38%, rgba(214, 179, 140, 0.14) 100%);
+  box-shadow: inset 0 6px 14px -8px rgba(112, 82, 48, 0.26);
+}
+
+.brass-plaque {
+  background: linear-gradient(180deg, #F5E2A8 0%, #DDBA65 55%, #B88F3C 100%);
+  color: #3D2B0D;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 252, 235, 0.8),
+    inset 0 -1px 1px rgba(120, 84, 20, 0.35),
+    0 2px 5px rgba(72, 48, 14, 0.25);
+  border: 1px solid rgba(138, 101, 28, 0.45);
+}
+
+.vertical-spine-text {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  transform: rotate(180deg);
+}
+
+.book-spine {
+  box-shadow:
+    inset 3px 0 6px rgba(255, 255, 255, 0.22),
+    inset -3px 0 6px rgba(31, 41, 55, 0.2),
+    2px 0 6px rgba(72, 52, 30, 0.22);
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 220ms ease;
+}
+
+.book-spine:hover {
+  transform: translateY(-6px);
+}
+
+.book-spine-selected {
+  transform: translateY(-12px) scale(1.03);
+  box-shadow:
+    inset 3px 0 6px rgba(255, 255, 255, 0.32),
+    inset -3px 0 6px rgba(31, 41, 55, 0.18),
+    0 12px 22px -6px rgba(14, 165, 164, 0.42),
+    0 0 0 2px #0EA5A4;
+}
+
+@keyframes float-up-reaction {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 10px) scale(0.7) rotate(-8deg);
+  }
+  15% {
+    opacity: 1;
+    transform: translate(-50%, -25px) scale(1.18) rotate(6deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(calc(-50% + var(--drift, 0px)), -280px) scale(1.45) rotate(-10deg);
+  }
+}
+
+.animate-float-reaction {
+  animation: float-up-reaction 1.9s cubic-bezier(0.2, 0.8, 0.3, 1) forwards;
+}
+
+@keyframes slide-up-sheet {
+  from {
+    opacity: 0;
+    transform: translateY(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-slide-up {
+  animation: slide-up-sheet 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes pulse-dot {
+  0%, 100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.7);
+  }
+  50% {
+    transform: scale(1.08);
+    box-shadow: 0 0 0 6px rgba(34, 197, 94, 0);
+  }
+}
+
+.animate-live-dot {
+  animation: pulse-dot 1.8s infinite;
+}
+
+@keyframes fade-in-fast {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.animate-fade-in {
+  animation: fade-in-fast 160ms ease-out;
+}

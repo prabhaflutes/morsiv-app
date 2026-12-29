@@ -1,0 +1,332 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Check,
+  Copy,
+  Globe2,
+  MessageSquare,
+  Phone,
+  Plus,
+  Search,
+  ShieldCheck,
+  UserCheck,
+  UserPlus,
+} from 'lucide-react';
+import { APP_NAME } from '../config/brand';
+import { useApp } from '../context/AppContext';
+import type { OpenLibrary } from '../types';
+import { Avatar } from '../components/Avatar';
+import { QRVisual } from '../components/QRVisual';
+import { ContributeModal } from '../components/modals/ContributeModal';
+import { IdCardModal } from '../components/modals/IdCardModal';
+
+export const SearchPage: React.FC = () => {
+  const {
+    state,
+    toggleFriend,
+    openOrCreateDirectChat,
+    startCall,
+    setActiveTab,
+    setLibraryScope,
+    setFocusedOpenLibId,
+    saveItemToShelf,
+    showToast,
+  } = useApp();
+
+  const [tab, setTab] = useState<'people' | 'open'>('people');
+  const [query, setQuery] = useState('');
+  const [copiedId, setCopiedId] = useState(false);
+  const [showFullIdCard, setShowFullIdCard] = useState(false);
+  const [contributeLib, setContributeLib] = useState<OpenLibrary | null>(null);
+
+  const me = state.currentUser;
+  const myIdLine = `@${me.username} • #${me.numericId}`;
+
+  const filteredPeople = useMemo(() => {
+    const q = query.trim().toLowerCase().replace(/^[@#]/, '');
+    return state.users.filter((u) => {
+      if (!q) return true;
+      return (
+        u.name.toLowerCase().includes(q) ||
+        u.username.toLowerCase().includes(q) ||
+        u.numericId.includes(q) ||
+        u.bio.toLowerCase().includes(q)
+      );
+    });
+  }, [state.users, query]);
+
+  const filteredLibs = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return state.openLibraries.filter(
+      (lib) =>
+        !q ||
+        lib.name.toLowerCase().includes(q) ||
+        lib.topic.toLowerCase().includes(q) ||
+        lib.description.toLowerCase().includes(q)
+    );
+  }, [state.openLibraries, query]);
+
+  const handleCopyMyId = async () => {
+    try {
+      await navigator.clipboard.writeText(myIdLine);
+    } catch {
+      // Ignore in sandbox
+    }
+    setCopiedId(true);
+    showToast(`Copied ${myIdLine}`);
+    window.setTimeout(() => setCopiedId(false), 1800);
+  };
+
+  return (
+    <div className="min-h-full bg-white px-4 pt-5 pb-28">
+      <header className="mb-3.5 flex items-center justify-between">
+        <div>
+          <h1 className="text-[26px] font-extrabold tracking-tight text-[#1F2937]">Search</h1>
+          <p className="text-xs font-medium text-slate-500">
+            Find friends & open libraries — zero phone numbers
+          </p>
+        </div>
+      </header>
+
+      {/* Universal Search Input */}
+      <div className="flex items-center gap-2.5 rounded-full bg-[#F4F5F7] px-4 py-3">
+        <Search className="h-[18px] w-[18px] shrink-0 text-slate-400" />
+        <input
+          type="text"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder={
+            tab === 'people'
+              ? 'Search by Name, @username, or #ID'
+              : 'Search open libraries by topic or title'
+          }
+          className="w-full bg-transparent text-[14px] text-[#1F2937] placeholder:text-slate-400 outline-none"
+        />
+      </div>
+
+      {/* Compact "My ID Card" */}
+      <section className="mt-4 flex items-center gap-3.5 rounded-3xl border border-slate-200/80 bg-[#FBF8F3] p-3.5 shadow-xs">
+        <button
+          type="button"
+          onClick={() => setShowFullIdCard(true)}
+          className="shrink-0 transition active:scale-95"
+          aria-label="Expand QR ID Card"
+        >
+          <QRVisual seed={`${me.username}:${me.numericId}`} size={68} />
+        </button>
+
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#0EA5A4]">
+              My {APP_NAME} ID
+            </span>
+          </div>
+          <p className="mt-0.5 truncate text-[15px] font-extrabold text-[#1F2937]">{me.name}</p>
+          <p className="truncate text-[12px] font-semibold text-slate-600">{myIdLine}</p>
+          <div className="mt-2 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleCopyMyId}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#0EA5A4] px-3 py-1.5 text-[11px] font-bold text-white transition active:scale-95"
+            >
+              {copiedId ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+              {copiedId ? 'Copied!' : 'Copy ID'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowFullIdCard(true)}
+              className="rounded-full bg-white px-3 py-1.5 text-[11px] font-bold text-[#1F2937] shadow-xs"
+            >
+              Show QR
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* Search Tabs: People | Open Libraries */}
+      <div className="mt-4 grid grid-cols-2 rounded-full bg-[#F4F5F7] p-1">
+        <button
+          id="search-tab-people"
+          type="button"
+          onClick={() => setTab('people')}
+          className={`rounded-full py-2 text-[13px] font-bold transition ${
+            tab === 'people' ? 'bg-[#0EA5A4] text-white shadow-xs' : 'text-[#1F2937]'
+          }`}
+        >
+          People
+        </button>
+        <button
+          id="search-tab-open"
+          type="button"
+          onClick={() => setTab('open')}
+          className={`rounded-full py-2 text-[13px] font-bold transition ${
+            tab === 'open' ? 'bg-[#0EA5A4] text-white shadow-xs' : 'text-[#1F2937]'
+          }`}
+        >
+          Open Libraries
+        </button>
+      </div>
+
+      {/* Results */}
+      {tab === 'people' ? (
+        <div className="mt-3 space-y-2.5">
+          {filteredPeople.length === 0 ? (
+            <div className="rounded-3xl bg-[#F4F5F7] py-10 text-center text-xs text-slate-500">
+              No people match “{query}” on {APP_NAME}.
+            </div>
+          ) : (
+            filteredPeople.map((user) => (
+              <div
+                key={user.id}
+                className="flex flex-col gap-2.5 rounded-3xl border border-slate-100 bg-[#F4F5F7]/75 p-3.5"
+              >
+                <div className="flex items-center gap-3">
+                  <Avatar
+                    initial={user.initial}
+                    bg={user.avatarBg}
+                    ink={user.avatarInk}
+                    size="md"
+                    online={user.online}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate text-[15px] font-extrabold text-[#1F2937]">
+                        {user.name}
+                      </span>
+                    </div>
+                    <p className="truncate text-[12px] font-semibold text-[#0EA5A4]">
+                      @{user.username} • #{user.numericId}
+                    </p>
+                    <p className="mt-0.5 truncate text-[12px] text-slate-500">{user.bio}</p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => toggleFriend(user.id)}
+                    className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-full py-2 text-[12px] font-bold transition ${
+                      user.isFriend
+                        ? 'bg-white text-[#7A9A7E] ring-1 ring-slate-200'
+                        : 'bg-[#0EA5A4] text-white'
+                    }`}
+                  >
+                    {user.isFriend ? (
+                      <>
+                        <UserCheck className="h-3.5 w-3.5" /> Friends
+                      </>
+                    ) : (
+                      <>
+                        <UserPlus className="h-3.5 w-3.5" /> Add Friend
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openOrCreateDirectChat(user.id)}
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-white py-2 text-[12px] font-bold text-[#1F2937] shadow-xs hover:bg-slate-50"
+                  >
+                    <MessageSquare className="h-3.5 w-3.5" /> Message
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      startCall({
+                        name: user.name,
+                        handle: `@${user.username}`,
+                        initial: user.initial,
+                        avatarBg: user.avatarBg,
+                        avatarInk: user.avatarInk,
+                        mode: 'voice',
+                        memberCount: 2,
+                      })
+                    }
+                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#E6F6F6] text-[#0EA5A4] hover:bg-[#d1efef]"
+                    aria-label={`Call ${user.name}`}
+                  >
+                    <Phone className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      ) : (
+        <div className="mt-3 space-y-3">
+          {filteredLibs.length === 0 ? (
+            <div className="rounded-3xl bg-[#F4F5F7] py-10 text-center text-xs text-slate-500">
+              No open libraries match “{query}”.
+            </div>
+          ) : (
+            filteredLibs.map((lib) => (
+              <div
+                key={lib.id}
+                className="overflow-hidden rounded-3xl border border-slate-200/80 bg-white shadow-xs"
+              >
+                <div className="relative h-28 w-full overflow-hidden bg-slate-200">
+                  <img src={lib.coverImage} alt={lib.name} className="h-full w-full object-cover" />
+                  <div className="absolute inset-0 bg-gradient-to-t from-slate-900/75 via-slate-900/20 to-transparent" />
+                  <span
+                    className={`absolute top-2.5 left-3 inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10.5px] font-bold ${
+                      lib.mode === 'approval_required'
+                        ? 'bg-amber-400/95 text-[#3D2B0D]'
+                        : 'bg-emerald-500/90 text-white'
+                    }`}
+                  >
+                    {lib.mode === 'approval_required' ? (
+                      <ShieldCheck className="h-3 w-3" />
+                    ) : (
+                      <Globe2 className="h-3 w-3" />
+                    )}
+                    {lib.mode === 'approval_required' ? 'Approval Required' : 'Open for All'}
+                  </span>
+                  <div className="absolute right-3 bottom-2.5 left-3 text-white">
+                    <h3 className="text-base font-extrabold">{lib.name}</h3>
+                    <p className="text-[11px] text-white/85">
+                      {lib.topic} • {lib.contributorsCount} contributors
+                    </p>
+                  </div>
+                </div>
+                <div className="p-3.5">
+                  <p className="text-xs text-slate-600">{lib.description}</p>
+                  <div className="mt-3 flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFocusedOpenLibId(lib.id);
+                        setLibraryScope('open');
+                        setActiveTab('library');
+                      }}
+                      className="flex-1 rounded-full bg-[#F4F5F7] py-2 text-xs font-bold text-[#1F2937]"
+                    >
+                      Open
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setContributeLib(lib)}
+                      className="inline-flex flex-1 items-center justify-center gap-1 rounded-full bg-[#0EA5A4] py-2 text-xs font-bold text-white"
+                    >
+                      <Plus className="h-3.5 w-3.5" /> Contribute
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      <IdCardModal open={showFullIdCard} onClose={() => setShowFullIdCard(false)} />
+      <ContributeModal
+        library={contributeLib}
+        authorUsername={me.username}
+        onClose={() => setContributeLib(null)}
+        onSubmit={(payload) => {
+          if (!contributeLib) return;
+          saveItemToShelf({ kind: 'open', openLibraryId: contributeLib.id }, payload);
+        }}
+      />
+    </div>
+  );
+};

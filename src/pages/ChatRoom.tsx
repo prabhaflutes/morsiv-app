@@ -1,0 +1,348 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowLeftRight,
+  CheckCheck,
+  Library,
+  Mic,
+  Pause,
+  Phone,
+  Play,
+  Send,
+  Square,
+  Video,
+} from 'lucide-react';
+import { useApp } from '../context/AppContext';
+import type { SharedLibraryCard } from '../types';
+import { Avatar } from '../components/Avatar';
+import { MediaTypeIcon } from '../components/MediaBadge';
+
+export const ChatRoom: React.FC = () => {
+  const {
+    state,
+    activeChatId,
+    setActiveChatId,
+    sendMessage,
+    sendVoiceNote,
+    startCall,
+    setActiveTab,
+    setLibraryScope,
+    setLibraryView,
+    setFocusedShelfId,
+    showToast,
+  } = useApp();
+
+  const [draft, setDraft] = useState('');
+  const [recording, setRecording] = useState(false);
+  const [recordSec, setRecordSec] = useState(0);
+  const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
+  const bottomRef = useRef<HTMLDivElement | null>(null);
+
+  const chat = state.chats.find((c) => c.id === activeChatId);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [chat?.messages.length]);
+
+  useEffect(() => {
+    if (!recording) {
+      setRecordSec(0);
+      return;
+    }
+    const id = window.setInterval(() => setRecordSec((s) => s + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [recording]);
+
+  if (!chat) return null;
+
+  const handleOpenCard = (card: SharedLibraryCard) => {
+    setLibraryScope('mine');
+    setLibraryView(card.kind === 'shelf' ? 'room' : 'simple');
+    if (card.shelfId) setFocusedShelfId(card.shelfId);
+    setActiveChatId(null);
+    setActiveTab('library');
+    showToast(`Opened "${card.title}" in Library`);
+  };
+
+  const handleSend = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!draft.trim()) return;
+    sendMessage(chat.id, draft);
+    setDraft('');
+  };
+
+  const handleToggleRecord = () => {
+    if (recording) {
+      sendVoiceNote(chat.id, recordSec || 2);
+      setRecording(false);
+      showToast('Voice note sent');
+    } else {
+      setRecording(true);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-40 mx-auto flex max-w-md flex-col bg-[#FBF8F3]">
+      {/* Chat Header */}
+      <header className="flex items-center gap-3 border-b border-slate-200/70 bg-white px-3 py-3">
+        <button
+          type="button"
+          onClick={() => setActiveChatId(null)}
+          className="flex h-9 w-9 items-center justify-center rounded-full text-[#1F2937] hover:bg-[#F4F5F7]"
+          aria-label="Back to chats"
+        >
+          <ArrowLeft className="h-5 w-5" />
+        </button>
+
+        <Avatar
+          initial={chat.initial}
+          bg={chat.avatarBg}
+          ink={chat.avatarInk}
+          size="sm"
+          online={chat.online}
+        />
+
+        <div className="min-w-0 flex-1">
+          <h2 className="truncate text-[15px] font-bold text-[#1F2937]">{chat.name}</h2>
+          <p className="truncate text-[11px] font-medium text-slate-500">
+            {chat.handle}
+            {chat.online ? ' • Active now' : ''}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() =>
+            startCall({
+              chatId: chat.id,
+              name: chat.name,
+              handle: chat.handle,
+              initial: chat.initial,
+              avatarBg: chat.avatarBg,
+              avatarInk: chat.avatarInk,
+              mode: 'voice',
+              memberCount: chat.memberIds.length,
+            })
+          }
+          className="flex h-9 w-9 items-center justify-center rounded-full text-[#0EA5A4] hover:bg-[#E6F6F6]"
+          aria-label="Voice call"
+        >
+          <Phone className="h-[19px] w-[19px]" />
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            startCall({
+              chatId: chat.id,
+              name: chat.name,
+              handle: chat.handle,
+              initial: chat.initial,
+              avatarBg: chat.avatarBg,
+              avatarInk: chat.avatarInk,
+              mode: 'video',
+              memberCount: chat.memberIds.length,
+            })
+          }
+          className="flex h-9 w-9 items-center justify-center rounded-full text-[#0EA5A4] hover:bg-[#E6F6F6]"
+          aria-label="Video call"
+        >
+          <Video className="h-5 w-5" />
+        </button>
+      </header>
+
+      {/* Optional live strip */}
+      {(chat.coScrolling || chat.syncedLabel) && (
+        <div className="flex items-center justify-between gap-2 border-b border-slate-200/60 bg-[#E6F6F6]/80 px-4 py-2 text-[11px] font-bold text-[#0B8786]">
+          <span className="flex items-center gap-1.5 truncate">
+            {chat.coScrolling ? (
+              <>
+                <span className="h-2 w-2 rounded-full bg-emerald-500 animate-live-dot" />
+                Live Co-Scrolling now
+              </>
+            ) : (
+              <>
+                <ArrowLeftRight className="h-3.5 w-3.5" />
+                {chat.syncedLabel}
+              </>
+            )}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveChatId(null);
+              if (chat.coScrolling) {
+                setActiveTab('feed');
+              } else {
+                setLibraryScope('synced');
+                setActiveTab('library');
+              }
+            }}
+            className="shrink-0 rounded-full bg-[#0EA5A4] px-3 py-1 text-[11px] font-bold text-white"
+          >
+            {chat.coScrolling ? 'Join Feed' : 'Open Sync'}
+          </button>
+        </div>
+      )}
+
+      {/* Messages */}
+      <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
+        {chat.messages.length === 0 ? (
+          <div className="py-12 text-center">
+            <p className="text-xs font-semibold text-slate-400">
+              No messages yet — say hi or share a shelf!
+            </p>
+          </div>
+        ) : (
+          chat.messages.map((msg) => {
+            const isMe = msg.senderId === 'me';
+            return (
+              <div key={msg.id} className={`flex flex-col ${isMe ? 'items-end' : 'items-start'}`}>
+                {chat.isGroup && !isMe && (
+                  <span className="mb-0.5 ml-2 text-[10px] font-bold text-slate-500">
+                    {msg.senderName}
+                  </span>
+                )}
+
+                {msg.sharedCard ? (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenCard(msg.sharedCard!)}
+                    className={`w-[248px] overflow-hidden rounded-2xl border text-left shadow-sm transition active:scale-[0.98] ${
+                      isMe ? 'border-[#0EA5A4]/30 bg-white' : 'border-slate-200 bg-white'
+                    }`}
+                  >
+                    <div className="relative h-28 w-full overflow-hidden bg-slate-100">
+                      <img
+                        src={msg.sharedCard.thumbnail}
+                        alt={msg.sharedCard.title}
+                        className="h-full w-full object-cover"
+                      />
+                      <span className="absolute top-2 left-2 inline-flex items-center gap-1 rounded-full bg-slate-900/65 px-2.5 py-1 text-[10px] font-bold text-white backdrop-blur-sm">
+                        {msg.sharedCard.kind === 'shelf' ? (
+                          <Library className="h-3 w-3" />
+                        ) : (
+                          msg.sharedCard.mediaType && (
+                            <MediaTypeIcon type={msg.sharedCard.mediaType} className="h-3 w-3" />
+                          )
+                        )}
+                        {msg.sharedCard.kind === 'shelf' ? 'Shared Shelf' : 'Library Book'}
+                      </span>
+                    </div>
+                    <div className="p-2.5">
+                      <p className="truncate text-sm font-bold text-[#1F2937]">
+                        {msg.sharedCard.title}
+                      </p>
+                      <p className="mt-0.5 truncate text-[11px] text-slate-500">
+                        {msg.sharedCard.subtitle}
+                      </p>
+                      <p className="mt-1.5 text-[11px] font-bold text-[#0EA5A4]">
+                        Tap to open in Library →
+                      </p>
+                    </div>
+                  </button>
+                ) : msg.voiceNote ? (
+                  <div
+                    className={`flex w-[220px] items-center gap-2.5 rounded-2xl px-3 py-2.5 shadow-xs ${
+                      isMe ? 'bg-[#0EA5A4] text-white' : 'bg-white text-[#1F2937]'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPlayingVoiceId((p) => (p === msg.id ? null : msg.id))
+                      }
+                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${
+                        isMe ? 'bg-white/25 text-white' : 'bg-[#E6F6F6] text-[#0EA5A4]'
+                      }`}
+                    >
+                      {playingVoiceId === msg.id ? (
+                        <Pause className="h-3.5 w-3.5 fill-current" />
+                      ) : (
+                        <Play className="h-3.5 w-3.5 translate-x-0.5 fill-current" />
+                      )}
+                    </button>
+                    <div className="flex flex-1 items-center gap-[3px]">
+                      {msg.voiceNote.waveform.map((h, i) => (
+                        <span
+                          key={i}
+                          className={`w-[3px] rounded-full ${
+                            isMe ? 'bg-white/80' : 'bg-[#0EA5A4]/75'
+                          }`}
+                          style={{ height: `${Math.max(5, Math.round((h / 100) * 24))}px` }}
+                        />
+                      ))}
+                    </div>
+                    <span className="text-[10px] font-bold tabular-nums opacity-85">
+                      0:{String(msg.voiceNote.durationSec).padStart(2, '0')}
+                    </span>
+                  </div>
+                ) : (
+                  <div
+                    className={`max-w-[78%] rounded-2xl px-3.5 py-2.5 text-[13.5px] leading-snug shadow-xs ${
+                      isMe
+                        ? 'rounded-br-md bg-[#0EA5A4] text-white'
+                        : 'rounded-bl-md bg-white text-[#1F2937]'
+                    }`}
+                  >
+                    {msg.text}
+                  </div>
+                )}
+
+                <div className="mt-0.5 flex items-center gap-1 px-1 text-[10px] text-slate-400">
+                  <span>{msg.timestamp}</span>
+                  {isMe && <CheckCheck className="h-3 w-3 text-[#0EA5A4]" />}
+                </div>
+              </div>
+            );
+          })
+        )}
+        <div ref={bottomRef} />
+      </div>
+
+      {/* Composer with Voice Note recorder */}
+      <form
+        onSubmit={handleSend}
+        className="flex items-center gap-2 border-t border-slate-200/70 bg-white px-3 py-3"
+      >
+        {recording ? (
+          <div className="flex flex-1 items-center gap-2 rounded-full bg-rose-50 px-4 py-2.5 text-xs font-bold text-rose-600">
+            <span className="h-2 w-2 rounded-full bg-rose-500 animate-live-dot" />
+            <span>Recording voice note… 0:{String(recordSec).padStart(2, '0')}</span>
+          </div>
+        ) : (
+          <input
+            type="text"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder={`Message ${chat.name}...`}
+            className="flex-1 rounded-full bg-[#F4F5F7] px-4 py-2.5 text-sm text-[#1F2937] outline-none placeholder:text-slate-400 focus:ring-2 focus:ring-[#0EA5A4]/30"
+          />
+        )}
+
+        <button
+          type="button"
+          onClick={handleToggleRecord}
+          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition ${
+            recording
+              ? 'bg-rose-500 text-white'
+              : 'bg-[#F4F5F7] text-[#1F2937] hover:bg-slate-200'
+          }`}
+          aria-label={recording ? 'Stop and send voice note' : 'Record voice note'}
+        >
+          {recording ? <Square className="h-4 w-4 fill-current" /> : <Mic className="h-4 w-4" />}
+        </button>
+
+        {!recording && (
+          <button
+            type="submit"
+            disabled={!draft.trim()}
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#0EA5A4] text-white shadow-xs disabled:opacity-40"
+            aria-label="Send message"
+          >
+            <Send className="h-4 w-4" />
+          </button>
+        )}
+      </form>
+    </div>
+  );
+};

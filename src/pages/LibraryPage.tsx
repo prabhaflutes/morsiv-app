@@ -47,6 +47,7 @@ const DURATIONS: SyncDuration[] = ['24 Hours', '7 Days', 'Always'];
 export const LibraryPage: React.FC = () => {
   const {
     state,
+    dataHydrated,
     libraryView,
     setLibraryView,
     libraryScope,
@@ -799,12 +800,21 @@ export const LibraryPage: React.FC = () => {
               </div>
             )}
 
-            {filteredShelves.length === 0 ? (
-              <div className="rounded-3xl bg-[#F4F5F7] p-8 text-center">
-                <p className="text-sm font-bold text-[#1F2937]">
+            {!dataHydrated ? (
+              <div className="space-y-3">
+                {[1, 2].map((k) => (
+                  <div
+                    key={k}
+                    className="h-36 animate-pulse rounded-3xl bg-[#F4F5F7] dark:bg-slate-800"
+                  />
+                ))}
+              </div>
+            ) : filteredShelves.length === 0 ? (
+              <div className="rounded-3xl bg-[#F4F5F7] p-8 text-center dark:bg-slate-900">
+                <p className="text-sm font-bold text-[#1F2937] dark:text-white">
                   {libraryScope === 'mine' ? 'No personal shelves yet' : 'No synced shelves yet'}
                 </p>
-                <p className="mt-1 text-xs text-slate-500">
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                   {libraryScope === 'mine'
                     ? 'Organize your saved Reels, Posts & Stories across Simple and Virtual Room modes.'
                     : 'Sync shelves with 1 or more friends to co-curate live.'}

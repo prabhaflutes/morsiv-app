@@ -1,6 +1,6 @@
 import { initializeApp, type FirebaseApp } from 'firebase/app';
 import { getAuth, type Auth } from 'firebase/auth';
-import { getFirestore, type Firestore } from 'firebase/firestore';
+import { getFirestore, initializeFirestore, type Firestore } from 'firebase/firestore';
 
 const ENV_VARS = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY as string | undefined,
@@ -36,7 +36,14 @@ if (isFirebaseConfigured) {
     appId: ENV_VARS.appId,
   });
   authInstance = getAuth(app);
-  dbInstance = getFirestore(app);
+  try {
+    // Long polling keeps Firestore rock-solid inside Android WebViews and flaky mobile networks
+    dbInstance = initializeFirestore(app, {
+      experimentalForceLongPolling: true,
+    });
+  } catch {
+    dbInstance = getFirestore(app);
+  }
 }
 
 export const firebaseApp = app;

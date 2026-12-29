@@ -20,8 +20,10 @@ const FOLDERS: ChatFolder[] = ['All', 'Friends', 'Groups', 'Calls', 'Requests'];
 export const ChatsPage: React.FC = () => {
   const {
     state,
+    dataHydrated,
     setActiveChatId,
     setActiveTab,
+    setOverlayView,
     startCall,
     acceptFriendRequest,
     declineFriendRequest,
@@ -42,11 +44,11 @@ export const ChatsPage: React.FC = () => {
   const friends = state.users.filter((u) => u.isFriend);
 
   const filteredChats = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = query.trim().toLowerCase().replace(/^[@#]/, '');
     return state.chats.filter((chat) => {
       if (folder === 'Friends' && chat.folder !== 'Friends') return false;
       if (folder === 'Groups' && chat.folder !== 'Groups') return false;
-      if (folder === 'Requests') return false; // Requests rendered from real `friendRequests`
+      if (folder === 'Requests') return false;
       if (
         folder === 'Calls' &&
         !chat.activeCallCount &&
@@ -60,7 +62,7 @@ export const ChatsPage: React.FC = () => {
         chat.name.toLowerCase().includes(q) ||
         chat.handle.toLowerCase().includes(q) ||
         state.users.some(
-          (u) => chat.memberIds.includes(u.id) && u.numericId.includes(q.replace('#', ''))
+          (u) => chat.memberIds.includes(u.id) && u.numericId.includes(q)
         )
       );
     });
@@ -91,11 +93,33 @@ export const ChatsPage: React.FC = () => {
   };
 
   return (
-    <div className="flex min-h-full flex-col bg-white pb-24">
-      {/* Header matching Phase 1 layout */}
+    <div className="flex min-h-full flex-col bg-white pb-24 dark:bg-slate-950">
+      {/* Header matching Morsiv layout */}
       <header className="flex items-center justify-between px-5 pt-5 pb-3.5">
-        <h1 className="text-[28px] font-extrabold tracking-tight text-[#1F2937]">{APP_NAME}</h1>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-2.5">
+          {me && (
+            <button
+              id="btn-open-profile-chats"
+              type="button"
+              onClick={() => setOverlayView('profile')}
+              className="rounded-full transition active:scale-95"
+              aria-label="Open My Profile"
+            >
+              <Avatar
+                initial={me.initial}
+                bg={me.avatarBg}
+                ink={me.avatarInk}
+                photoUrl={me.photoUrl}
+                size="sm"
+                online={me.settings?.privacy?.onlineStatus ?? true}
+              />
+            </button>
+          )}
+          <h1 className="text-[26px] font-extrabold tracking-tight text-[#1F2937] dark:text-white">
+            {APP_NAME}
+          </h1>
+        </div>
+        <div className="flex items-center gap-0.5">
           <button
             type="button"
             onClick={() => setShowGroupModal(true)}
@@ -274,13 +298,27 @@ export const ChatsPage: React.FC = () => {
       ) : (
         /* Live Chat List */
         <div className="mt-1 flex-1 divide-y divide-slate-100">
-          {filteredChats.length === 0 ? (
+          {!dataHydrated ? (
+            <div className="space-y-3 px-4 py-4">
+              {[1, 2, 3].map((k) => (
+                <div key={k} className="flex animate-pulse items-center gap-3">
+                  <div className="h-12 w-12 rounded-full bg-slate-200 dark:bg-slate-800" />
+                  <div className="flex-1 space-y-2">
+                    <div className="h-3.5 w-36 rounded bg-slate-200 dark:bg-slate-800" />
+                    <div className="h-3 w-52 rounded bg-slate-100 dark:bg-slate-800/70" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : filteredChats.length === 0 ? (
             <div className="px-6 py-16 text-center">
-              <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-3xl bg-[#E6F6F6] text-[#0EA5A4]">
+              <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-3xl bg-[#E6F6F6] text-[#0EA5A4] dark:bg-teal-950/70">
                 <MessageSquarePlus className="h-7 w-7" />
               </div>
-              <p className="text-sm font-extrabold text-[#1F2937]">No chats yet on {APP_NAME}</p>
-              <p className="mx-auto mt-1 max-w-[240px] text-xs text-slate-500">
+              <p className="text-sm font-extrabold text-[#1F2937] dark:text-white">
+                No chats yet on {APP_NAME}
+              </p>
+              <p className="mx-auto mt-1 max-w-[240px] text-xs text-slate-500 dark:text-slate-400">
                 Search by @username or #ID to add friends and start real-time messaging.
               </p>
               <button

@@ -22,7 +22,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({ activeTab, onSelect, overl
       overlay ? '' : ''
     }`}
   >
-    <div className="pointer-events-auto flex items-center justify-around rounded-[28px] border border-slate-200/70 bg-white/95 px-2 py-2 shadow-[0_10px_30px_-8px_rgba(31,41,55,0.18)] backdrop-blur-md">
+    <div className="pointer-events-auto flex items-center justify-around rounded-[28px] border border-slate-200/70 bg-white/95 px-2 py-2 shadow-[0_10px_30px_-8px_rgba(31,41,55,0.18)] backdrop-blur-md dark:border-slate-700/80 dark:bg-slate-900/95">
       {ITEMS.map((item) => {
         const Icon = item.icon;
         const active = activeTab === item.id;

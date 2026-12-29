@@ -20,6 +20,7 @@ import { MediaTypeIcon } from '../components/MediaBadge';
 export const ChatRoom: React.FC = () => {
   const {
     state,
+    settings,
     activeChatId,
     setActiveChatId,
     sendMessage,
@@ -32,6 +33,7 @@ export const ChatRoom: React.FC = () => {
   } = useApp();
 
   const [draft, setDraft] = useState('');
+  const [sending, setSending] = useState(false);
   const [recording, setRecording] = useState(false);
   const [recordSec, setRecordSec] = useState(0);
   const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
@@ -59,16 +61,22 @@ export const ChatRoom: React.FC = () => {
     void openSharedCard(card);
   };
 
-  const handleSend = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!draft.trim()) return;
-    sendMessage(chat.id, draft);
-    setDraft('');
+  const handleSend = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const trimmed = draft.trim();
+    if (!trimmed || sending) return;
+    setSending(true);
+    const ok = await sendMessage(chat.id, trimmed);
+    if (ok) {
+      setDraft('');
+      bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+    setSending(false);
   };
 
   const handleToggleRecord = () => {
     if (recording) {
-      sendVoiceNote(chat.id, recordSec || 2);
+      void sendVoiceNote(chat.id, recordSec || 2);
       setRecording(false);
       showToast('Voice note sent');
     } else {
@@ -77,9 +85,9 @@ export const ChatRoom: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-40 mx-auto flex max-w-md flex-col bg-[#FBF8F3]">
+    <div className="safe-top safe-bottom fixed inset-0 z-40 mx-auto flex max-w-md flex-col bg-[#FBF8F3] dark:bg-slate-950">
       {/* Chat Header */}
-      <header className="flex items-center gap-3 border-b border-slate-200/70 bg-white px-3 py-3">
+      <header className="flex items-center gap-3 border-b border-slate-200/70 bg-white px-3 py-3 dark:border-slate-800 dark:bg-slate-900">
         <button
           type="button"
           onClick={() => setActiveChatId(null)}
@@ -309,8 +317,13 @@ export const ChatRoom: React.FC = () => {
             type="text"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !settings.appearance.enterSendsMessage) {
+                e.preventDefault();
+              }
+            }}
             placeholder={`Message ${chat.name}...`}
-            className="flex-1 rounded-full bg-[#F4F5F7] px-4 py-2.5 text-sm text-[#1F2937] outline-none placeholder:text-slate-400 focus:ring-2 focus:ring-[#0EA5A4]/30"
+            className="flex-1 rounded-full bg-[#F4F5F7] px-4 py-2.5 text-sm text-[#1F2937] outline-none placeholder:text-slate-400 focus:ring-2 focus:ring-[#0EA5A4]/30 dark:bg-slate-800 dark:text-white"
           />
         )}
 
@@ -320,7 +333,7 @@ export const ChatRoom: React.FC = () => {
           className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition ${
             recording
               ? 'bg-rose-500 text-white'
-              : 'bg-[#F4F5F7] text-[#1F2937] hover:bg-slate-200'
+              : 'bg-[#F4F5F7] text-[#1F2937] hover:bg-slate-200 dark:bg-slate-800 dark:text-white'
           }`}
           aria-label={recording ? 'Stop and send voice note' : 'Record voice note'}
         >
@@ -330,7 +343,7 @@ export const ChatRoom: React.FC = () => {
         {!recording && (
           <button
             type="submit"
-            disabled={!draft.trim()}
+            disabled={!draft.trim() || sending}
             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#0EA5A4] text-white shadow-xs disabled:opacity-40"
             aria-label="Send message"
           >

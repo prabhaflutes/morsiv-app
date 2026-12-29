@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import type { FeedPost, SharedLibraryCard } from '../types';
+import { SafeImage } from '../components/SafeImage';
 import { CommentDrawer } from '../components/modals/CommentDrawer';
 import { CreatePostModal } from '../components/modals/CreatePostModal';
 import { SaveToLibraryModal } from '../components/modals/SaveToLibraryModal';
@@ -32,6 +33,7 @@ interface FloatingReaction {
 export const FeedPage: React.FC = () => {
   const {
     state,
+    settings,
     createFeedPost,
     deleteFeedPost,
     toggleLike,
@@ -136,6 +138,7 @@ export const FeedPage: React.FC = () => {
           {posts.map((post) => {
             const isLocked =
               state.coScroll.active &&
+              settings.library.privatePostShield &&
               post.visibility === 'private' &&
               !revealedPrivateIds[post.id];
 
@@ -181,7 +184,7 @@ export const FeedPage: React.FC = () => {
                   </div>
                 ) : (
                   <>
-                    {post.videoUrl ? (
+                    {post.videoUrl && !settings.appearance.dataSaver ? (
                       <video
                         src={post.videoUrl}
                         poster={post.imageUrl}
@@ -192,10 +195,11 @@ export const FeedPage: React.FC = () => {
                         className="h-full w-full object-cover"
                       />
                     ) : (
-                      <img
+                      <SafeImage
                         src={post.imageUrl}
                         alt={post.caption}
                         className="h-full w-full object-cover"
+                        fallbackLabel={post.caption}
                       />
                     )}
                     <div className="pointer-events-none absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-slate-900/45 to-transparent" />
@@ -226,7 +230,7 @@ export const FeedPage: React.FC = () => {
       )}
 
       {/* Top Floating Sync Bar */}
-      <div className="pointer-events-none absolute inset-x-0 top-3 z-20 px-3">
+      <div className="pointer-events-none safe-top absolute inset-x-0 top-3 z-20 px-3">
         <div className="pointer-events-auto flex items-center justify-between gap-2 rounded-full bg-[#3A434D]/82 px-2.5 py-2 text-white shadow-xl backdrop-blur-md">
           <div className="flex min-w-0 flex-1 items-center gap-2">
             <div className="flex shrink-0 -space-x-2">

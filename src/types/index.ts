@@ -7,6 +7,74 @@ export type NavTab = 'chats' | 'feed' | 'library' | 'search';
 export type LibraryViewMode = 'simple' | 'room';
 export type LibraryScope = 'mine' | 'synced' | 'open';
 export type ChatFolder = 'All' | 'Friends' | 'Groups' | 'Calls' | 'Requests';
+export type AppViewOverlay = 'none' | 'profile' | 'editProfile' | 'settings';
+export type WhoCanFindMe = 'everyone' | 'friends' | 'id_only';
+export type RequestPermission = 'everyone' | 'nobody';
+export type CoScrollInvitePermission = 'everyone' | 'friends' | 'nobody';
+export type ThemePreference = 'light' | 'dark' | 'system';
+export type TextSizePreference = 'small' | 'default' | 'large';
+
+export interface UserSettings {
+  privacy: {
+    whoCanFindMe: WhoCanFindMe;
+    friendRequests: RequestPermission;
+    coScrollInvites: CoScrollInvitePermission;
+    onlineStatus: boolean;
+    readReceipts: boolean;
+    showAge: boolean; // default OFF
+    defaultPostVisibility: Visibility;
+  };
+  library: {
+    defaultView: LibraryViewMode;
+    defaultSyncDuration: SyncDuration;
+    privatePostShield: boolean; // default ON
+  };
+  notifications: {
+    master: boolean;
+    messages: boolean;
+    friendRequests: boolean;
+    librarySync: boolean;
+    coScroll: boolean;
+    soundsHaptics: boolean;
+  };
+  appearance: {
+    theme: ThemePreference;
+    textSize: TextSizePreference;
+    enterSendsMessage: boolean;
+    dataSaver: boolean;
+  };
+}
+
+export const DEFAULT_USER_SETTINGS: UserSettings = {
+  privacy: {
+    whoCanFindMe: 'everyone',
+    friendRequests: 'everyone',
+    coScrollInvites: 'friends',
+    onlineStatus: true,
+    readReceipts: true,
+    showAge: false,
+    defaultPostVisibility: 'public',
+  },
+  library: {
+    defaultView: 'simple',
+    defaultSyncDuration: '7 Days',
+    privatePostShield: true,
+  },
+  notifications: {
+    master: true,
+    messages: true,
+    friendRequests: true,
+    librarySync: true,
+    coScroll: true,
+    soundsHaptics: true,
+  },
+  appearance: {
+    theme: 'light',
+    textSize: 'default',
+    enterSendsMessage: true,
+    dataSaver: false,
+  },
+};
 
 /**
  * Public user profile stored in `users/{uid}`.
@@ -15,14 +83,20 @@ export type ChatFolder = 'All' | 'Friends' | 'Groups' | 'Calls' | 'Requests';
 export interface UserProfile {
   id: string; // Firebase Auth uid
   name: string;
+  fullNameLower?: string;
   username: string; // lowercase unique without '@'
+  usernameLower?: string;
   numericId: string; // 6-digit ID
   initial: string;
   avatarBg: string;
   avatarInk: string;
-  photoUrl?: string; // compressed data URL <= 80KB
+  photoUrl?: string; // compressed data URL <= 70KB
   online: boolean;
   bio: string;
+  dob?: string; // YYYY-MM-DD (private unless showAge is enabled)
+  city?: string;
+  blockedUserIds?: string[];
+  settings?: UserSettings;
   friendIds?: string[];
   createdAt?: number;
   // Derived client-side
@@ -84,7 +158,7 @@ export interface SyncGroup {
   name: string;
   handle: string;
   ownerId: string;
-  memberIds: string[]; // includes creator uid
+  memberIds: string[];
   duration: SyncDuration;
   permission: SyncPermission;
   paused: boolean;

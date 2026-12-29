@@ -1,5 +1,7 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Globe, ImagePlus, Link2, Loader2, Lock, X } from 'lucide-react';
+import { useApp } from '../../context/AppContext';
+import { formatFirebaseError } from '../../utils/firebaseErrors';
 import { compressImageFile, estimateDataUrlKB } from '../../utils/imageCompress';
 import type { MediaType, Visibility } from '../../types';
 
@@ -22,6 +24,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
   onClose,
   onPublish,
 }) => {
+  const { settings } = useApp();
   const [sourceMode, setSourceMode] = useState<'gallery' | 'url'>('gallery');
   const [imageUrl, setImageUrl] = useState('');
   const [videoUrl, setVideoUrl] = useState('');
@@ -29,10 +32,17 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
   const [location, setLocation] = useState('');
   const [bookTitle, setBookTitle] = useState('');
   const [mediaType, setMediaType] = useState<MediaType>('post');
-  const [visibility, setVisibility] = useState<Visibility>('public');
+  const [visibility, setVisibility] = useState<Visibility>(settings.privacy.defaultPostVisibility);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setVisibility(settings.privacy.defaultPostVisibility);
+      setError(null);
+    }
+  }, [open, settings.privacy.defaultPostVisibility]);
 
   if (!open) return null;
 
@@ -43,12 +53,12 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
     setBusy(true);
     try {
       const compressed = await compressImageFile(file, {
-        maxDimension: 1200,
-        maxBytes: 350 * 1024,
+        maxDimension: 1080,
+        maxBytes: 250 * 1024,
       });
       setImageUrl(compressed);
     } catch (err) {
-      setError((err as Error).message || 'Could not compress image.');
+      setError(formatFirebaseError(err));
     } finally {
       setBusy(false);
     }
@@ -83,7 +93,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
       setBookTitle('');
       onClose();
     } catch (err) {
-      setError((err as Error).message || 'Could not publish post.');
+      setError(formatFirebaseError(err));
     } finally {
       setBusy(false);
     }
@@ -127,7 +137,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
             }`}
           >
             <ImagePlus className="h-3.5 w-3.5" />
-            Phone Gallery
+            Device Gallery
           </button>
           <button
             type="button"
@@ -155,7 +165,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
                   <ImagePlus className="mb-1.5 h-7 w-7 text-[#0EA5A4]" />
                   <span className="text-xs font-bold text-[#1F2937]">Tap to pick photo</span>
                   <span className="mt-0.5 text-[10.5px] text-slate-400">
-                    Auto-compressed ≤ 350 KB (works on free Spark plan)
+                    Auto-compressed ≤ 250 KB (works on free Spark plan)
                   </span>
                 </>
               )}

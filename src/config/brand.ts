@@ -1,6 +1,6 @@
 export const APP_NAME = 'Morsiv';
 export const APP_TAGLINE = 'Connect, co-scroll & curate together.';
-export const APP_DOMAIN = 'morsiv.app';
+export const APP_DOMAIN = 'morsiv-app.vercel.app';
 export const APP_SCHEME = 'https://';
 
 export const BRAND_COLORS = {
@@ -15,7 +15,15 @@ export const BRAND_COLORS = {
   creamWall: '#FBF8F3',
 } as const;
 
-export function buildShareLink(path: string): string {
-  const clean = path.startsWith('/') ? path : `/${path}`;
+export function buildShareLink(pathOrParam: string): string {
+  if (pathOrParam.startsWith('?')) {
+    return `${APP_SCHEME}${APP_DOMAIN}/${pathOrParam}`;
+  }
+  const clean = pathOrParam.startsWith('/') ? pathOrParam : `/${pathOrParam}`;
   return `${APP_SCHEME}${APP_DOMAIN}${clean}`;
+}
+
+export function buildLibraryShareLink(kind: 'shelf' | 'book', id: string, shelfId?: string): string {
+  const token = kind === 'shelf' ? `shelf:${id}` : `book:${shelfId ?? ''}:${id}`;
+  return `${APP_SCHEME}${APP_DOMAIN}/?share=${encodeURIComponent(token)}`;
 }

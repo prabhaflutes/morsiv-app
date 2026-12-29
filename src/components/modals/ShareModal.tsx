@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Check, Link2, Send, X } from 'lucide-react';
-import { buildShareLink } from '../../config/brand';
+import { buildLibraryShareLink } from '../../config/brand';
 import { useApp } from '../../context/AppContext';
 import type { SharedLibraryCard } from '../../types';
 import { Avatar } from '../Avatar';
@@ -16,9 +16,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ card, onClose }) => {
 
   if (!card) return null;
 
-  const shareUrl = buildShareLink(
-    card.kind === 'shelf' ? `/library/shelf/${card.id}` : `/library/item/${card.id}`
-  );
+  const shareUrl = buildLibraryShareLink(card.kind, card.id, card.shelfId);
 
   const handleCopy = async () => {
     try {
@@ -27,7 +25,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ card, onClose }) => {
       // Ignore in sandbox
     }
     setCopied(true);
-    showToast('Share link copied');
+    showToast('Deep share link copied');
     window.setTimeout(() => setCopied(false), 1800);
   };
 
@@ -51,7 +49,13 @@ export const ShareModal: React.FC<ShareModalProps> = ({ card, onClose }) => {
 
         {/* Rich preview */}
         <div className="mb-4 flex items-center gap-3 rounded-2xl border border-slate-100 bg-[#FBF8F3] p-2.5">
-          <img src={card.thumbnail} alt={card.title} className="h-14 w-14 rounded-xl object-cover" />
+          {card.thumbnail ? (
+            <img src={card.thumbnail} alt={card.title} className="h-14 w-14 rounded-xl object-cover" />
+          ) : (
+            <div className="flex h-14 w-14 items-center justify-center rounded-xl bg-[#E6F6F6] text-xs font-bold text-[#0EA5A4]">
+              {card.kind === 'shelf' ? 'SHELF' : 'BOOK'}
+            </div>
+          )}
           <div className="min-w-0 flex-1">
             <p className="truncate text-sm font-bold text-[#1F2937]">{card.title}</p>
             <p className="truncate text-xs text-slate-500">{card.subtitle}</p>
@@ -59,10 +63,13 @@ export const ShareModal: React.FC<ShareModalProps> = ({ card, onClose }) => {
         </div>
 
         <p className="mb-2 text-xs font-bold text-slate-500">Send to chat</p>
-        <div className="max-h-52 space-y-1.5 overflow-y-auto pr-1">
-          {state.chats
-            .filter((c) => c.folder !== 'Requests')
-            .map((chat) => (
+        {state.chats.length === 0 ? (
+          <p className="rounded-2xl bg-[#F4F5F7] px-3 py-4 text-center text-xs text-slate-500">
+            No chats yet — copy the link below or add friends from Search.
+          </p>
+        ) : (
+          <div className="max-h-52 space-y-1.5 overflow-y-auto pr-1">
+            {state.chats.map((chat) => (
               <div
                 key={chat.id}
                 className="flex items-center justify-between rounded-2xl bg-[#F4F5F7] px-3 py-2"
@@ -72,6 +79,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ card, onClose }) => {
                     initial={chat.initial}
                     bg={chat.avatarBg}
                     ink={chat.avatarInk}
+                    photoUrl={chat.photoUrl}
                     size="sm"
                     online={chat.online}
                   />
@@ -93,7 +101,8 @@ export const ShareModal: React.FC<ShareModalProps> = ({ card, onClose }) => {
                 </button>
               </div>
             ))}
-        </div>
+          </div>
+        )}
 
         <button
           type="button"
@@ -101,8 +110,11 @@ export const ShareModal: React.FC<ShareModalProps> = ({ card, onClose }) => {
           className="mt-4 flex w-full items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white py-2.5 text-xs font-bold text-[#1F2937] hover:bg-[#F4F5F7]"
         >
           {copied ? <Check className="h-4 w-4 text-[#0EA5A4]" /> : <Link2 className="h-4 w-4" />}
-          {copied ? 'Copied Link!' : `Copy link (${shareUrl.replace('https://', '')})`}
+          {copied ? 'Copied Share Link!' : 'Copy deep link'}
         </button>
+        <p className="mt-1.5 truncate text-center text-[10px] text-slate-400">
+          {shareUrl.replace('https://', '')}
+        </p>
       </div>
     </div>
   );

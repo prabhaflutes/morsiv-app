@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Globe2, Library, Lock, ShieldCheck, X } from 'lucide-react';
-import { PHOTOS } from '../../data/seed';
+import { DEFAULT_COVERS } from '../../data/palette';
 import type { OpenLibraryMode } from '../../types';
 
 interface CreateModalProps {
@@ -18,14 +18,7 @@ interface CreateModalProps {
   onRenameShelf?: (id: string, newName: string) => void;
 }
 
-const COVER_OPTIONS = [
-  PHOTOS.roadTrip,
-  PHOTOS.booksWarm,
-  PHOTOS.coffeePour,
-  PHOTOS.esp32Chip,
-  PHOTOS.vinylMusic,
-  PHOTOS.kyotoTemple,
-];
+const COVER_OPTIONS = DEFAULT_COVERS;
 
 export const EditShelfModal: React.FC<CreateModalProps> = ({
   open,

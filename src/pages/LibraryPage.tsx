@@ -55,6 +55,8 @@ export const LibraryPage: React.FC = () => {
     setFocusedShelfId,
     focusedOpenLibId,
     setFocusedOpenLibId,
+    sharedPreview,
+    clearSharedPreview,
     createShelf,
     renameShelf,
     updateLibraryItem,
@@ -71,6 +73,7 @@ export const LibraryPage: React.FC = () => {
     saveItemToShelf,
   } = useApp();
 
+  const me = state.currentUser;
   const [query, setQuery] = useState('');
   const [mediaFilter, setMediaFilter] = useState<'all' | MediaType>('all');
   const [selectedSyncId, setSelectedSyncId] = useState(state.syncGroups[0]?.id ?? '');
@@ -164,7 +167,7 @@ export const LibraryPage: React.FC = () => {
       thumbnail: shelf.items[0]?.thumbnail ?? '',
       itemCount: shelf.items.length,
       shelfId: shelf.id,
-      ownerLabel: `@${state.currentUser.username}`,
+      ownerLabel: `@${me?.username ?? 'morsiv'}`,
     });
   };
 
@@ -222,7 +225,7 @@ export const LibraryPage: React.FC = () => {
                 id: shelfId,
                 name: title,
                 items,
-                ownerId: 'me',
+                ownerId: me?.id ?? '',
               })
             }
             className="inline-flex items-center gap-1 rounded-full bg-white/90 px-2.5 py-1 text-[11px] font-bold text-[#1F2937] shadow-xs hover:bg-white"
@@ -547,27 +550,35 @@ export const LibraryPage: React.FC = () => {
         )}
 
         {/* Library Sync Summary Card (matches reference screen 3 in My Library Simple mode) */}
-        {libraryScope === 'mine' && libraryView === 'simple' && primaryPairGroup && (
+        {libraryScope === 'mine' && libraryView === 'simple' && primaryPairGroup && me && (
           <div className="rounded-3xl border border-slate-200/80 bg-white p-4 shadow-xs">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5">
                 <div className="flex items-center gap-1.5">
                   <Avatar
-                    initial={state.currentUser.initial}
-                    bg={state.currentUser.avatarBg}
-                    ink={state.currentUser.avatarInk}
+                    initial={me.initial}
+                    bg={me.avatarBg}
+                    ink={me.avatarInk}
+                    photoUrl={me.photoUrl}
                     size="sm"
                   />
                   <ArrowLeftRight className="h-3.5 w-3.5 text-slate-400" />
-                  <Avatar
-                    initial="P"
-                    bg="#FCE1E8"
-                    ink="#7D2F45"
-                    size="sm"
-                  />
+                  {(() => {
+                    const peerId = primaryPairGroup.memberIds.find((id) => id !== me.id);
+                    const peer = state.users.find((u) => u.id === peerId);
+                    return (
+                      <Avatar
+                        initial={peer?.initial ?? 'S'}
+                        bg={peer?.avatarBg ?? '#E6F6F6'}
+                        ink={peer?.avatarInk ?? '#0B6362'}
+                        photoUrl={peer?.photoUrl}
+                        size="sm"
+                      />
+                    );
+                  })()}
                 </div>
                 <div className="leading-tight">
-                  <p className="text-[14px] font-extrabold text-[#1F2937]">Library Sync</p>
+                  <p className="text-[14px] font-extrabold text-[#1F2937]">{primaryPairGroup.name}</p>
                   <p className="text-[12px] font-medium text-slate-500">
                     {primaryPairGroup.paused
                       ? 'Paused'
@@ -680,8 +691,8 @@ export const LibraryPage: React.FC = () => {
                   <div className="flex -space-x-2">
                     {activeSyncGroup.memberIds.map((uid) => {
                       const u =
-                        uid === 'me'
-                          ? state.currentUser
+                        uid === me?.id
+                          ? me
                           : state.users.find((x) => x.id === uid);
                       if (!u) return null;
                       return (
@@ -690,6 +701,7 @@ export const LibraryPage: React.FC = () => {
                           initial={u.initial}
                           bg={u.avatarBg}
                           ink={u.avatarInk}
+                          photoUrl={u.photoUrl}
                           size="sm"
                           ring
                         />
@@ -789,13 +801,22 @@ export const LibraryPage: React.FC = () => {
 
             {filteredShelves.length === 0 ? (
               <div className="rounded-3xl bg-[#F4F5F7] p-8 text-center">
-                <p className="text-sm font-bold text-[#1F2937]">No synced shelves yet</p>
+                <p className="text-sm font-bold text-[#1F2937]">
+                  {libraryScope === 'mine' ? 'No personal shelves yet' : 'No synced shelves yet'}
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  {libraryScope === 'mine'
+                    ? 'Organize your saved Reels, Posts & Stories across Simple and Virtual Room modes.'
+                    : 'Sync shelves with 1 or more friends to co-curate live.'}
+                </p>
                 <button
                   type="button"
-                  onClick={() => setShowSyncModal(true)}
-                  className="mt-3 rounded-full bg-[#0EA5A4] px-4 py-2 text-xs font-bold text-white"
+                  onClick={() =>
+                    libraryScope === 'mine' ? setShowCreateModal(true) : setShowSyncModal(true)
+                  }
+                  className="mt-4 rounded-full bg-[#0EA5A4] px-5 py-2.5 text-xs font-bold text-white"
                 >
-                  + Start Library Sync
+                  {libraryScope === 'mine' ? '+ Create your first shelf' : '+ Start Library Sync'}
                 </button>
               </div>
             ) : libraryView === 'simple' ? (
@@ -811,8 +832,23 @@ export const LibraryPage: React.FC = () => {
         {/* OPEN LIBRARIES SUB-TAB */}
         {libraryScope === 'open' && (
           <div className={libraryView === 'room' ? 'space-y-6' : 'space-y-4'}>
-            {filteredOpenLibraries.map((lib) => {
-              const isOwner = lib.ownerId === state.currentUser.id;
+            {filteredOpenLibraries.length === 0 ? (
+              <div className="rounded-3xl bg-[#F4F5F7] p-8 text-center">
+                <p className="text-sm font-bold text-[#1F2937]">No open libraries yet</p>
+                <p className="mt-1 text-xs text-slate-500">
+                  Start a public topic library with Owner Approval or Open for All contributions.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setShowCreateModal(true)}
+                  className="mt-4 rounded-full bg-[#0EA5A4] px-5 py-2.5 text-xs font-bold text-white"
+                >
+                  + Create Open Library
+                </button>
+              </div>
+            ) : (
+              filteredOpenLibraries.map((lib) => {
+                const isOwner = lib.ownerId === me?.id;
               return libraryView === 'room' ? (
                 <div key={lib.id} className="space-y-2">
                   <div className="flex items-center justify-between px-1 text-[11px]">
@@ -951,7 +987,7 @@ export const LibraryPage: React.FC = () => {
                   </div>
                 </section>
               );
-            })}
+            }))}
           </div>
         )}
       </div>
@@ -1190,16 +1226,114 @@ export const LibraryPage: React.FC = () => {
 
       <ContributeModal
         library={contributeTarget}
-        authorUsername={state.currentUser.username}
+        authorUsername={me?.username ?? 'member'}
         onClose={() => setContributeTarget(null)}
         onSubmit={(payload) => {
           if (!contributeTarget) return;
-          saveItemToShelf(
+          void saveItemToShelf(
             { kind: 'open', openLibraryId: contributeTarget.id },
             payload
           );
         }}
       />
+
+      {/* Deep-Link Shared Shelf / Book Preview Modal */}
+      {sharedPreview && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm animate-fade-in"
+          onClick={clearSharedPreview}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl bg-white p-5 shadow-2xl animate-slide-up"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <span className="rounded-full bg-[#E6F6F6] px-2.5 py-1 text-[10.5px] font-bold text-[#0EA5A4]">
+                Shared via Morsiv Link
+              </span>
+              <button
+                type="button"
+                onClick={clearSharedPreview}
+                className="rounded-full p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {sharedPreview.item ? (
+              <div>
+                <img
+                  src={sharedPreview.item.thumbnail}
+                  alt={sharedPreview.item.title}
+                  className="h-52 w-full rounded-2xl object-cover"
+                />
+                <h3 className="mt-3 text-lg font-extrabold text-[#1F2937]">
+                  {sharedPreview.item.fullTitle ?? sharedPreview.item.title}
+                </h3>
+                <p className="text-xs font-medium text-[#0EA5A4]">
+                  {mediaTypeLabel(sharedPreview.item.mediaType)} • @{sharedPreview.item.authorUsername}
+                </p>
+                {sharedPreview.item.note && (
+                  <p className="mt-2 rounded-2xl bg-[#FBF8F3] p-3 text-xs text-slate-600">
+                    {sharedPreview.item.note}
+                  </p>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (sharedPreview.item && sharedPreview.shelf) {
+                      setPlayerTarget({
+                        shelfId: sharedPreview.shelf.id,
+                        shelfName: sharedPreview.shelf.name,
+                        item: sharedPreview.item,
+                        isOpenLib: true,
+                      });
+                    }
+                    clearSharedPreview();
+                  }}
+                  className="mt-4 w-full rounded-2xl bg-[#0EA5A4] py-2.5 text-sm font-bold text-white"
+                >
+                  Open &amp; Watch
+                </button>
+              </div>
+            ) : sharedPreview.shelf ? (
+              <div>
+                <h3 className="text-lg font-extrabold text-[#1F2937]">
+                  {sharedPreview.shelf.name}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {sharedPreview.shelf.items.length} curated item
+                  {sharedPreview.shelf.items.length === 1 ? '' : 's'}
+                </p>
+                <div className="mt-3 grid grid-cols-3 gap-2">
+                  {sharedPreview.shelf.items.slice(0, 6).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setPlayerTarget({
+                          shelfId: sharedPreview.shelf!.id,
+                          shelfName: sharedPreview.shelf!.name,
+                          item,
+                          isOpenLib: true,
+                        });
+                        clearSharedPreview();
+                      }}
+                      className="relative aspect-[3/4] overflow-hidden rounded-xl bg-slate-200"
+                    >
+                      <img
+                        src={item.thumbnail}
+                        alt={item.title}
+                        className="h-full w-full object-cover"
+                      />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

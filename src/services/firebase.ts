@@ -1,61 +1,52 @@
-import type { AppState } from '../types';
+import { initializeApp, type FirebaseApp } from 'firebase/app';
+import { getAuth, type Auth } from 'firebase/auth';
+import { getFirestore, type Firestore } from 'firebase/firestore';
 
-/**
- * Persistence & Phase 2 Firebase Integration Layer
- * ------------------------------------------------
- * Currently persists all state locally in `localStorage` so every edit,
- * shelf, sync group, approval, message, like, and comment survives refresh.
- * Swap these hooks with Firebase Auth + Firestore listeners in Phase 2.
- */
-
-const STORAGE_KEY = 'morsiv_app_state_v1';
-
-export interface FirebaseConfigStub {
-  enabled: boolean;
-  projectId?: string;
-}
-
-export const firebaseConfig: FirebaseConfigStub = {
-  enabled: false,
-  projectId: undefined,
+const ENV_VARS = {
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY as string | undefined,
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN as string | undefined,
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID as string | undefined,
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET as string | undefined,
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID as string | undefined,
+  appId: import.meta.env.VITE_FIREBASE_APP_ID as string | undefined,
 };
 
-export function loadPersistedState(): AppState | null {
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as AppState;
-    if (!parsed || !parsed.currentUser || !Array.isArray(parsed.myShelves)) {
-      return null;
-    }
-    return parsed;
-  } catch {
-    return null;
-  }
+export const missingFirebaseVars: string[] = [
+  !ENV_VARS.apiKey && 'VITE_FIREBASE_API_KEY',
+  !ENV_VARS.authDomain && 'VITE_FIREBASE_AUTH_DOMAIN',
+  !ENV_VARS.projectId && 'VITE_FIREBASE_PROJECT_ID',
+  !ENV_VARS.storageBucket && 'VITE_FIREBASE_STORAGE_BUCKET',
+  !ENV_VARS.messagingSenderId && 'VITE_FIREBASE_MESSAGING_SENDER_ID',
+  !ENV_VARS.appId && 'VITE_FIREBASE_APP_ID',
+].filter(Boolean) as string[];
+
+export const isFirebaseConfigured = missingFirebaseVars.length === 0;
+
+let app: FirebaseApp | null = null;
+let authInstance: Auth | null = null;
+let dbInstance: Firestore | null = null;
+
+if (isFirebaseConfigured) {
+  app = initializeApp({
+    apiKey: ENV_VARS.apiKey,
+    authDomain: ENV_VARS.authDomain,
+    projectId: ENV_VARS.projectId,
+    storageBucket: ENV_VARS.storageBucket,
+    messagingSenderId: ENV_VARS.messagingSenderId,
+    appId: ENV_VARS.appId,
+  });
+  authInstance = getAuth(app);
+  dbInstance = getFirestore(app);
 }
 
-export function savePersistedState(state: AppState): void {
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  } catch {
-    // Ignore storage quota errors gracefully
-  }
+export const firebaseApp = app;
+export const auth = authInstance;
+export const db = dbInstance;
+
+export function getFirebaseProjectId(): string {
+  return ENV_VARS.projectId || 'morsiv-app';
 }
 
-export function resetPersistedState(): void {
-  try {
-    window.localStorage.removeItem(STORAGE_KEY);
-  } catch {
-    // Ignore
-  }
+export function isFirebaseReady(): boolean {
+  return Boolean(auth && db);
 }
-
-// Phase 2 hook stubs for Firestore & WebRTC signaling
-export const backendHooks = {
-  syncLibraryToCloud: async (_groupId: string) => ({ synced: true, mode: 'local' as const }),
-  sendRealtimeMessage: async (_chatId: string, _text: string) => ({ ok: true, mode: 'local' as const }),
-  createWebRTCSession: async (_chatId: string, _mode: 'voice' | 'video') => ({
-    sessionId: `rtc-${Date.now()}`,
-    mode: 'local-preview' as const,
-  }),
-};

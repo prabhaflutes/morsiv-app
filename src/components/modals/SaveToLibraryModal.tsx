@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Globe2, Library, Users, X } from 'lucide-react';
-import { SPINE_PALETTE } from '../../data/seed';
+import { SPINE_PALETTE } from '../../data/palette';
 import { useApp } from '../../context/AppContext';
 import type { FeedPost } from '../../types';
 
@@ -121,47 +121,62 @@ export const SaveToLibraryModal: React.FC<SaveToLibraryModalProps> = ({ post, on
             })}
           </div>
 
-          {destKind === 'personal' && (
-            <select
-              value={selectedShelfId}
-              onChange={(e) => setSelectedShelfId(e.target.value)}
-              className="w-full rounded-2xl border border-slate-200 bg-[#F4F5F7] px-3.5 py-2.5 text-sm font-medium outline-none"
-            >
-              {state.myShelves.map((s) => (
-                <option key={s.id} value={s.id}>
-                  Shelf: {s.name}
-                </option>
-              ))}
-            </select>
-          )}
+          {destKind === 'personal' &&
+            (state.myShelves.length === 0 ? (
+              <p className="rounded-2xl bg-[#F4F5F7] px-3 py-2.5 text-xs text-slate-500">
+                Create your first shelf in Library to save items here.
+              </p>
+            ) : (
+              <select
+                value={selectedShelfId}
+                onChange={(e) => setSelectedShelfId(e.target.value)}
+                className="w-full rounded-2xl border border-slate-200 bg-[#F4F5F7] px-3.5 py-2.5 text-sm font-medium outline-none"
+              >
+                {state.myShelves.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    Shelf: {s.name}
+                  </option>
+                ))}
+              </select>
+            ))}
 
-          {destKind === 'sync' && (
-            <select
-              value={selectedGroupId}
-              onChange={(e) => setSelectedGroupId(e.target.value)}
-              className="w-full rounded-2xl border border-slate-200 bg-[#F4F5F7] px-3.5 py-2.5 text-sm font-medium outline-none"
-            >
-              {state.syncGroups.map((g) => (
-                <option key={g.id} value={g.id}>
-                  {g.name} ({g.memberIds.length} people)
-                </option>
-              ))}
-            </select>
-          )}
+          {destKind === 'sync' &&
+            (state.syncGroups.length === 0 ? (
+              <p className="rounded-2xl bg-[#F4F5F7] px-3 py-2.5 text-xs text-slate-500">
+                No synced groups yet. Start one from Library → Synced.
+              </p>
+            ) : (
+              <select
+                value={selectedGroupId}
+                onChange={(e) => setSelectedGroupId(e.target.value)}
+                className="w-full rounded-2xl border border-slate-200 bg-[#F4F5F7] px-3.5 py-2.5 text-sm font-medium outline-none"
+              >
+                {state.syncGroups.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name} ({g.memberIds.length} people)
+                  </option>
+                ))}
+              </select>
+            ))}
 
-          {destKind === 'open' && (
-            <select
-              value={selectedOpenId}
-              onChange={(e) => setSelectedOpenId(e.target.value)}
-              className="w-full rounded-2xl border border-slate-200 bg-[#F4F5F7] px-3.5 py-2.5 text-sm font-medium outline-none"
-            >
-              {state.openLibraries.map((lib) => (
-                <option key={lib.id} value={lib.id}>
-                  {lib.name} ({lib.mode === 'open_for_all' ? 'Instant' : 'Needs Approval'})
-                </option>
-              ))}
-            </select>
-          )}
+          {destKind === 'open' &&
+            (state.openLibraries.length === 0 ? (
+              <p className="rounded-2xl bg-[#F4F5F7] px-3 py-2.5 text-xs text-slate-500">
+                No open libraries yet. Create one in Library → + Create.
+              </p>
+            ) : (
+              <select
+                value={selectedOpenId}
+                onChange={(e) => setSelectedOpenId(e.target.value)}
+                className="w-full rounded-2xl border border-slate-200 bg-[#F4F5F7] px-3.5 py-2.5 text-sm font-medium outline-none"
+              >
+                {state.openLibraries.map((lib) => (
+                  <option key={lib.id} value={lib.id}>
+                    {lib.name} ({lib.mode === 'open_for_all' ? 'Instant' : 'Needs Approval'})
+                  </option>
+                ))}
+              </select>
+            ))}
 
           <div className="flex items-center gap-2">
             {SPINE_PALETTE.slice(0, 6).map((sw) => (

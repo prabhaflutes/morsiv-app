@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Check,
+  Clock,
   Copy,
   Globe2,
   MessageSquare,
@@ -22,7 +23,8 @@ import { IdCardModal } from '../components/modals/IdCardModal';
 export const SearchPage: React.FC = () => {
   const {
     state,
-    toggleFriend,
+    sendFriendRequest,
+    acceptFriendRequest,
     openOrCreateDirectChat,
     startCall,
     setActiveTab,
@@ -39,7 +41,6 @@ export const SearchPage: React.FC = () => {
   const [contributeLib, setContributeLib] = useState<OpenLibrary | null>(null);
 
   const me = state.currentUser;
-  const myIdLine = `@${me.username} • #${me.numericId}`;
 
   const filteredPeople = useMemo(() => {
     const q = query.trim().toLowerCase().replace(/^[@#]/, '');
@@ -65,6 +66,10 @@ export const SearchPage: React.FC = () => {
     );
   }, [state.openLibraries, query]);
 
+  if (!me) return null;
+
+  const myIdLine = `@${me.username} • #${me.numericId}`;
+
   const handleCopyMyId = async () => {
     try {
       await navigator.clipboard.writeText(myIdLine);
@@ -82,7 +87,7 @@ export const SearchPage: React.FC = () => {
         <div>
           <h1 className="text-[26px] font-extrabold tracking-tight text-[#1F2937]">Search</h1>
           <p className="text-xs font-medium text-slate-500">
-            Find friends & open libraries — zero phone numbers
+            Find friends &amp; open libraries — zero phone numbers
           </p>
         </div>
       </header>
@@ -170,93 +175,114 @@ export const SearchPage: React.FC = () => {
       {tab === 'people' ? (
         <div className="mt-3 space-y-2.5">
           {filteredPeople.length === 0 ? (
-            <div className="rounded-3xl bg-[#F4F5F7] py-10 text-center text-xs text-slate-500">
-              No people match “{query}” on {APP_NAME}.
+            <div className="rounded-3xl bg-[#F4F5F7] px-5 py-12 text-center">
+              <p className="text-sm font-bold text-[#1F2937]">
+                {query.trim()
+                  ? `No users match “${query}”`
+                  : `No other ${APP_NAME} members yet`}
+              </p>
+              <p className="mt-1 text-xs text-slate-500">
+                Share your ID card ({myIdLine}) so friends can join and find you here.
+              </p>
             </div>
           ) : (
-            filteredPeople.map((user) => (
-              <div
-                key={user.id}
-                className="flex flex-col gap-2.5 rounded-3xl border border-slate-100 bg-[#F4F5F7]/75 p-3.5"
-              >
-                <div className="flex items-center gap-3">
-                  <Avatar
-                    initial={user.initial}
-                    bg={user.avatarBg}
-                    ink={user.avatarInk}
-                    size="md"
-                    online={user.online}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
+            filteredPeople.map((user) => {
+              const incomingReq = state.friendRequests.find(
+                (r) => r.status === 'pending' && r.fromUid === user.id && r.toUid === me.id
+              );
+              return (
+                <div
+                  key={user.id}
+                  className="flex flex-col gap-2.5 rounded-3xl border border-slate-100 bg-[#F4F5F7]/75 p-3.5"
+                >
+                  <div className="flex items-center gap-3">
+                    <Avatar
+                      initial={user.initial}
+                      bg={user.avatarBg}
+                      ink={user.avatarInk}
+                      photoUrl={user.photoUrl}
+                      size="md"
+                      online={user.online}
+                    />
+                    <div className="min-w-0 flex-1">
                       <span className="truncate text-[15px] font-extrabold text-[#1F2937]">
                         {user.name}
                       </span>
+                      <p className="truncate text-[12px] font-semibold text-[#0EA5A4]">
+                        @{user.username} • #{user.numericId}
+                      </p>
+                      <p className="mt-0.5 truncate text-[12px] text-slate-500">{user.bio}</p>
                     </div>
-                    <p className="truncate text-[12px] font-semibold text-[#0EA5A4]">
-                      @{user.username} • #{user.numericId}
-                    </p>
-                    <p className="mt-0.5 truncate text-[12px] text-slate-500">{user.bio}</p>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {user.isFriend ? (
+                      <span className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-white py-2 text-[12px] font-bold text-[#7A9A7E] ring-1 ring-slate-200">
+                        <UserCheck className="h-3.5 w-3.5" /> Friends
+                      </span>
+                    ) : incomingReq ? (
+                      <button
+                        type="button"
+                        onClick={() => acceptFriendRequest(incomingReq.id)}
+                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-[#0EA5A4] py-2 text-[12px] font-bold text-white"
+                      >
+                        <Check className="h-3.5 w-3.5" /> Accept
+                      </button>
+                    ) : user.hasPendingOutgoing ? (
+                      <span className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-white py-2 text-[12px] font-bold text-amber-700 ring-1 ring-amber-200">
+                        <Clock className="h-3.5 w-3.5" /> Requested
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => sendFriendRequest(user)}
+                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-[#0EA5A4] py-2 text-[12px] font-bold text-white"
+                      >
+                        <UserPlus className="h-3.5 w-3.5" /> Add Friend
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => openOrCreateDirectChat(user.id)}
+                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-white py-2 text-[12px] font-bold text-[#1F2937] shadow-xs hover:bg-slate-50"
+                    >
+                      <MessageSquare className="h-3.5 w-3.5" /> Message
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        startCall({
+                          name: user.name,
+                          handle: `@${user.username}`,
+                          initial: user.initial,
+                          avatarBg: user.avatarBg,
+                          avatarInk: user.avatarInk,
+                          photoUrl: user.photoUrl,
+                          mode: 'voice',
+                          memberCount: 2,
+                        })
+                      }
+                      className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#E6F6F6] text-[#0EA5A4] hover:bg-[#d1efef]"
+                      aria-label={`Call ${user.name}`}
+                    >
+                      <Phone className="h-4 w-4" />
+                    </button>
                   </div>
                 </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => toggleFriend(user.id)}
-                    className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-full py-2 text-[12px] font-bold transition ${
-                      user.isFriend
-                        ? 'bg-white text-[#7A9A7E] ring-1 ring-slate-200'
-                        : 'bg-[#0EA5A4] text-white'
-                    }`}
-                  >
-                    {user.isFriend ? (
-                      <>
-                        <UserCheck className="h-3.5 w-3.5" /> Friends
-                      </>
-                    ) : (
-                      <>
-                        <UserPlus className="h-3.5 w-3.5" /> Add Friend
-                      </>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => openOrCreateDirectChat(user.id)}
-                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-white py-2 text-[12px] font-bold text-[#1F2937] shadow-xs hover:bg-slate-50"
-                  >
-                    <MessageSquare className="h-3.5 w-3.5" /> Message
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() =>
-                      startCall({
-                        name: user.name,
-                        handle: `@${user.username}`,
-                        initial: user.initial,
-                        avatarBg: user.avatarBg,
-                        avatarInk: user.avatarInk,
-                        mode: 'voice',
-                        memberCount: 2,
-                      })
-                    }
-                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#E6F6F6] text-[#0EA5A4] hover:bg-[#d1efef]"
-                    aria-label={`Call ${user.name}`}
-                  >
-                    <Phone className="h-4 w-4" />
-                  </button>
-                </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       ) : (
         <div className="mt-3 space-y-3">
           {filteredLibs.length === 0 ? (
-            <div className="rounded-3xl bg-[#F4F5F7] py-10 text-center text-xs text-slate-500">
-              No open libraries match “{query}”.
+            <div className="rounded-3xl bg-[#F4F5F7] px-5 py-12 text-center">
+              <p className="text-sm font-bold text-[#1F2937]">No open libraries yet</p>
+              <p className="mt-1 text-xs text-slate-500">
+                Create the first public community library inside the Library tab.
+              </p>
             </div>
           ) : (
             filteredLibs.map((lib) => (
@@ -324,7 +350,7 @@ export const SearchPage: React.FC = () => {
         onClose={() => setContributeLib(null)}
         onSubmit={(payload) => {
           if (!contributeLib) return;
-          saveItemToShelf({ kind: 'open', openLibraryId: contributeLib.id }, payload);
+          void saveItemToShelf({ kind: 'open', openLibraryId: contributeLib.id }, payload);
         }}
       />
     </div>

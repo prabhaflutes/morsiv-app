@@ -44,14 +44,26 @@ export const ItemPlayerModal: React.FC<ItemPlayerModalProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="relative aspect-[4/5] w-full overflow-hidden bg-slate-100">
-          <img
-            src={item.thumbnail}
-            alt={item.fullTitle ?? item.title}
-            className={`h-full w-full object-cover transition-transform duration-700 ${
-              item.mediaType === 'reel' && playing ? 'scale-105' : 'scale-100'
-            }`}
-          />
-          <div className="absolute inset-0 bg-gradient-to-t from-slate-900/75 via-slate-900/10 to-slate-900/35" />
+          {item.videoUrl ? (
+            <video
+              src={item.videoUrl}
+              poster={item.thumbnail}
+              controls
+              autoPlay
+              muted={muted}
+              playsInline
+              className="h-full w-full object-cover"
+            />
+          ) : (
+            <img
+              src={item.thumbnail}
+              alt={item.fullTitle ?? item.title}
+              className={`h-full w-full object-cover transition-transform duration-700 ${
+                item.mediaType === 'reel' && playing ? 'scale-105' : 'scale-100'
+              }`}
+            />
+          )}
+          <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-slate-900/75 via-slate-900/10 to-slate-900/35" />
 
           {/* Top Bar */}
           <div className="absolute top-3 right-3 left-3 flex items-center justify-between">

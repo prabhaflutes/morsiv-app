@@ -4,6 +4,7 @@ interface AvatarProps {
   initial: string;
   bg: string;
   ink: string;
+  photoUrl?: string;
   size?: 'xs' | 'sm' | 'md' | 'lg';
   online?: boolean;
   ring?: boolean;
@@ -28,20 +29,31 @@ export const Avatar: React.FC<AvatarProps> = ({
   initial,
   bg,
   ink,
+  photoUrl,
   size = 'md',
   online,
   ring,
   className = '',
 }) => (
   <div className={`relative shrink-0 ${className}`}>
-    <div
-      className={`${SIZE_CLASSES[size]} flex items-center justify-center rounded-full font-bold select-none ${
-        ring ? 'ring-2 ring-white' : ''
-      }`}
-      style={{ backgroundColor: bg, color: ink }}
-    >
-      {initial}
-    </div>
+    {photoUrl ? (
+      <img
+        src={photoUrl}
+        alt={initial}
+        className={`${SIZE_CLASSES[size]} rounded-full object-cover select-none ${
+          ring ? 'ring-2 ring-white' : ''
+        }`}
+      />
+    ) : (
+      <div
+        className={`${SIZE_CLASSES[size]} flex items-center justify-center rounded-full font-bold select-none ${
+          ring ? 'ring-2 ring-white' : ''
+        }`}
+        style={{ backgroundColor: bg, color: ink }}
+      >
+        {initial}
+      </div>
+    )}
     {online && (
       <span
         className={`absolute right-0 bottom-0 rounded-full border-white bg-emerald-500 ${DOT_CLASSES[size]}`}

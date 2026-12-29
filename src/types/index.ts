@@ -8,18 +8,43 @@ export type LibraryViewMode = 'simple' | 'room';
 export type LibraryScope = 'mine' | 'synced' | 'open';
 export type ChatFolder = 'All' | 'Friends' | 'Groups' | 'Calls' | 'Requests';
 
+/**
+ * Public user profile stored in `users/{uid}`.
+ * CRITICAL PRIVACY RULE: Never store email or phoneNumber here.
+ */
 export interface UserProfile {
-  id: string;
+  id: string; // Firebase Auth uid
   name: string;
-  username: string; // without '@'
+  username: string; // lowercase unique without '@'
   numericId: string; // 6-digit ID
   initial: string;
   avatarBg: string;
   avatarInk: string;
+  photoUrl?: string; // compressed data URL <= 80KB
   online: boolean;
   bio: string;
-  isFriend: boolean;
-  isRequest?: boolean;
+  friendIds?: string[];
+  createdAt?: number;
+  // Derived client-side
+  isFriend?: boolean;
+  hasPendingOutgoing?: boolean;
+  hasPendingIncoming?: boolean;
+}
+
+export interface FriendRequest {
+  id: string;
+  fromUid: string;
+  toUid: string;
+  participants: string[];
+  status: 'pending' | 'accepted' | 'declined';
+  fromName: string;
+  fromUsername: string;
+  fromNumericId: string;
+  fromInitial: string;
+  fromAvatarBg: string;
+  fromAvatarInk: string;
+  fromPhotoUrl?: string;
+  createdAt: number;
 }
 
 export interface LibraryItem {
@@ -28,9 +53,11 @@ export interface LibraryItem {
   fullTitle?: string;
   mediaType: MediaType;
   thumbnail: string;
+  videoUrl?: string;
   spineColor: string;
   ribbonColor: string;
   authorUsername: string;
+  authorUid?: string;
   note: string;
   duration?: string;
   createdAt: string;
@@ -38,6 +65,7 @@ export interface LibraryItem {
   sourcePostId?: string;
   status?: 'approved' | 'pending';
   submittedBy?: string;
+  submittedByUid?: string;
 }
 
 export interface Shelf {
@@ -47,18 +75,22 @@ export interface Shelf {
   items: LibraryItem[];
   ownerId: string;
   isShared?: boolean;
+  createdAt?: number;
+  updatedAt?: number;
 }
 
 export interface SyncGroup {
   id: string;
   name: string;
   handle: string;
-  memberIds: string[]; // includes current user id 'me'
+  ownerId: string;
+  memberIds: string[]; // includes creator uid
   duration: SyncDuration;
   permission: SyncPermission;
   paused: boolean;
   shelves: Shelf[];
   updatedAt: string;
+  updatedAtMs?: number;
 }
 
 export interface OpenLibrary {
@@ -74,14 +106,17 @@ export interface OpenLibrary {
   items: LibraryItem[];
   pendingItems: LibraryItem[];
   createdAt: string;
+  createdAtMs?: number;
 }
 
 export interface FeedComment {
   id: string;
+  authorUid?: string;
   authorUsername: string;
   authorInitial: string;
   avatarBg: string;
   avatarInk: string;
+  photoUrl?: string;
   text: string;
   timestamp: string;
 }
@@ -94,17 +129,21 @@ export interface FeedPost {
   authorInitial: string;
   avatarBg: string;
   avatarInk: string;
+  authorPhotoUrl?: string;
   mediaType: MediaType;
   imageUrl: string;
+  videoUrl?: string;
   caption: string;
   location?: string;
   visibility: Visibility;
   likes: number;
+  likedBy: string[];
   likedByMe: boolean;
   comments: FeedComment[];
   suggestedShelf: string;
   suggestedBookTitle: string;
   duration?: string;
+  createdAtMs?: number;
 }
 
 export interface SharedLibraryCard {
@@ -121,10 +160,11 @@ export interface SharedLibraryCard {
 
 export interface ChatMessage {
   id: string;
-  senderId: string; // 'me' or user id
+  senderId: string;
   senderName: string;
   text?: string;
   timestamp: string;
+  createdAtMs?: number;
   status: 'sent' | 'read';
   voiceNote?: {
     durationSec: number;
@@ -142,6 +182,7 @@ export interface ChatThread {
   initial: string;
   avatarBg: string;
   avatarInk: string;
+  photoUrl?: string;
   memberIds: string[];
   online: boolean;
   folder: 'Friends' | 'Groups' | 'Requests';
@@ -152,6 +193,7 @@ export interface ChatThread {
   coScrolling?: boolean;
   activeCallCount?: number;
   syncedLabel?: string;
+  updatedAtMs?: number;
   messages: ChatMessage[];
 }
 
@@ -163,6 +205,7 @@ export interface CallSession {
   initial: string;
   avatarBg: string;
   avatarInk: string;
+  photoUrl?: string;
   mode: 'voice' | 'video';
   memberCount: number;
   muted: boolean;
@@ -172,20 +215,38 @@ export interface CallSession {
   startedAt: number;
 }
 
+export interface LiveOverlayMessage {
+  id: string;
+  sender: string;
+  senderUid?: string;
+  text: string;
+  color: string;
+  createdAtMs: number;
+}
+
 export interface CoScrollState {
+  roomId: string;
   active: boolean;
+  driverUid: string | null;
   driverName: string;
   driverIsMe: boolean;
   voiceOn: boolean;
   muted: boolean;
   activeIndex: number;
   participantIds: string[];
-  liveMessages: Array<{ id: string; sender: string; text: string; color: string }>;
+  liveMessages: LiveOverlayMessage[];
+}
+
+export interface DeepLinkTarget {
+  kind: 'shelf' | 'book';
+  id: string;
+  shelfId?: string;
 }
 
 export interface AppState {
-  currentUser: UserProfile;
+  currentUser: UserProfile | null;
   users: UserProfile[];
+  friendRequests: FriendRequest[];
   myShelves: Shelf[];
   syncGroups: SyncGroup[];
   openLibraries: OpenLibrary[];

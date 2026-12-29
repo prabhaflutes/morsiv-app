@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Copy, Sparkles, X } from 'lucide-react';
+import { Check, Copy, LogOut, Sparkles, X } from 'lucide-react';
 import { APP_NAME, APP_TAGLINE, buildShareLink } from '../../config/brand';
 import { useApp } from '../../context/AppContext';
 import { Avatar } from '../Avatar';
@@ -11,11 +11,11 @@ interface IdCardModalProps {
 }
 
 export const IdCardModal: React.FC<IdCardModalProps> = ({ open, onClose }) => {
-  const { state, showToast } = useApp();
+  const { state, showToast, signOut } = useApp();
   const [copied, setCopied] = useState(false);
   const user = state.currentUser;
 
-  if (!open) return null;
+  if (!open || !user) return null;
 
   const idText = `@${user.username} • #${user.numericId}`;
   const shareUrl = buildShareLink(`/u/${user.username}-${user.numericId}`);
@@ -29,6 +29,11 @@ export const IdCardModal: React.FC<IdCardModalProps> = ({ open, onClose }) => {
     setCopied(true);
     showToast(`Copied ${idText}`);
     window.setTimeout(() => setCopied(false), 1800);
+  };
+
+  const handleSignOut = async () => {
+    onClose();
+    await signOut();
   };
 
   return (
@@ -58,7 +63,14 @@ export const IdCardModal: React.FC<IdCardModalProps> = ({ open, onClose }) => {
         </div>
 
         <div className="flex flex-col items-center rounded-2xl border border-slate-100 bg-[#FBF8F3] px-5 py-6 text-center">
-          <Avatar initial={user.initial} bg={user.avatarBg} ink={user.avatarInk} size="lg" online />
+          <Avatar
+            initial={user.initial}
+            bg={user.avatarBg}
+            ink={user.avatarInk}
+            photoUrl={user.photoUrl}
+            size="lg"
+            online
+          />
           <h3 className="mt-3 text-lg font-extrabold text-[#1F2937]">{user.name}</h3>
           <p className="mt-0.5 text-sm font-semibold text-[#0EA5A4]">{idText}</p>
           <p className="mt-1 text-xs text-slate-500">No phone number needed to connect</p>
@@ -78,6 +90,15 @@ export const IdCardModal: React.FC<IdCardModalProps> = ({ open, onClose }) => {
           >
             {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
             {copied ? 'ID Copied!' : 'Copy ID'}
+          </button>
+          <button
+            type="button"
+            onClick={handleSignOut}
+            className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-rose-50 px-4 py-3 text-sm font-bold text-rose-600 transition hover:bg-rose-100"
+            aria-label="Sign Out"
+          >
+            <LogOut className="h-4 w-4" />
+            Sign Out
           </button>
         </div>
         <p className="mt-3 text-center text-[11px] text-slate-400">{APP_TAGLINE}</p>

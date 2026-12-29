@@ -27,8 +27,7 @@ export const ChatRoom: React.FC = () => {
     startCall,
     setActiveTab,
     setLibraryScope,
-    setLibraryView,
-    setFocusedShelfId,
+    openSharedCard,
     showToast,
   } = useApp();
 
@@ -39,6 +38,7 @@ export const ChatRoom: React.FC = () => {
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   const chat = state.chats.find((c) => c.id === activeChatId);
+  const myUid = state.currentUser?.id;
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -56,12 +56,7 @@ export const ChatRoom: React.FC = () => {
   if (!chat) return null;
 
   const handleOpenCard = (card: SharedLibraryCard) => {
-    setLibraryScope('mine');
-    setLibraryView(card.kind === 'shelf' ? 'room' : 'simple');
-    if (card.shelfId) setFocusedShelfId(card.shelfId);
-    setActiveChatId(null);
-    setActiveTab('library');
-    showToast(`Opened "${card.title}" in Library`);
+    void openSharedCard(card);
   };
 
   const handleSend = (e: React.FormEvent) => {
@@ -194,7 +189,7 @@ export const ChatRoom: React.FC = () => {
           </div>
         ) : (
           chat.messages.map((msg) => {
-            const isMe = msg.senderId === 'me';
+            const isMe = msg.senderId === myUid;
             return (
               <div key={msg.id} className={`flex flex-col ${isMe ? 'items-end' : 'items-start'}`}>
                 {chat.isGroup && !isMe && (

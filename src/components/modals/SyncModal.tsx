@@ -15,9 +15,10 @@ const DURATIONS: SyncDuration[] = ['24 Hours', '7 Days', 'Always'];
 export const SyncModal: React.FC<SyncModalProps> = ({ open, onClose, onCreated }) => {
   const { state, createOrUpdateSyncGroup } = useApp();
   const [groupName, setGroupName] = useState('');
-  const [selectedIds, setSelectedIds] = useState<string[]>(['u-arjun']);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [duration, setDuration] = useState<SyncDuration>('7 Days');
   const [permission, setPermission] = useState<SyncPermission>('Co-Edit');
+  const [busy, setBusy] = useState(false);
 
   if (!open) return null;
 
@@ -29,22 +30,28 @@ export const SyncModal: React.FC<SyncModalProps> = ({ open, onClose, onCreated }
     );
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (selectedIds.length === 0) return;
-    const defaultName =
-      selectedIds.length === 1
-        ? `${friends.find((f) => f.id === selectedIds[0])?.name ?? 'Friend'} & You`
-        : `Sync Crew (${selectedIds.length + 1})`;
-    const id = createOrUpdateSyncGroup({
-      name: groupName.trim() || defaultName,
-      memberIds: selectedIds,
-      duration,
-      permission,
-    });
-    setGroupName('');
-    onCreated?.(id);
-    onClose();
+    setBusy(true);
+    try {
+      const defaultName =
+        selectedIds.length === 1
+          ? `${friends.find((f) => f.id === selectedIds[0])?.name ?? 'Friend'} & You`
+          : `Sync Crew (${selectedIds.length + 1})`;
+      const id = await createOrUpdateSyncGroup({
+        name: groupName.trim() || defaultName,
+        memberIds: selectedIds,
+        duration,
+        permission,
+      });
+      setGroupName('');
+      setSelectedIds([]);
+      if (id) onCreated?.(id);
+      onClose();
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -74,34 +81,47 @@ export const SyncModal: React.FC<SyncModalProps> = ({ open, onClose, onCreated }
             <label className="mb-1.5 block text-xs font-bold text-slate-600">
               Select 1 or more friends
             </label>
-            <div className="grid grid-cols-2 gap-2">
-              {friends.map((u) => {
-                const picked = selectedIds.includes(u.id);
-                return (
-                  <button
-                    key={u.id}
-                    type="button"
-                    onClick={() => toggleUser(u.id)}
-                    className={`flex items-center gap-2 rounded-2xl border p-2 text-left transition ${
-                      picked
-                        ? 'border-[#0EA5A4] bg-[#E6F6F6]'
-                        : 'border-slate-200 bg-[#F4F5F7]'
-                    }`}
-                  >
-                    <Avatar initial={u.initial} bg={u.avatarBg} ink={u.avatarInk} size="xs" online={u.online} />
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-xs font-bold text-[#1F2937]">{u.name}</p>
-                      <p className="truncate text-[10px] text-slate-500">@{u.username}</p>
-                    </div>
-                    {picked && (
-                      <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#0EA5A4] text-white">
-                        <Check className="h-2.5 w-2.5" />
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
+            {friends.length === 0 ? (
+              <p className="rounded-2xl bg-[#F4F5F7] px-3 py-5 text-center text-xs text-slate-500">
+                No friends added yet — search by @username or #ID in Search to add friends first.
+              </p>
+            ) : (
+              <div className="grid grid-cols-2 gap-2">
+                {friends.map((u) => {
+                  const picked = selectedIds.includes(u.id);
+                  return (
+                    <button
+                      key={u.id}
+                      type="button"
+                      onClick={() => toggleUser(u.id)}
+                      className={`flex items-center gap-2 rounded-2xl border p-2 text-left transition ${
+                        picked
+                          ? 'border-[#0EA5A4] bg-[#E6F6F6]'
+                          : 'border-slate-200 bg-[#F4F5F7]'
+                      }`}
+                    >
+                      <Avatar
+                        initial={u.initial}
+                        bg={u.avatarBg}
+                        ink={u.avatarInk}
+                        photoUrl={u.photoUrl}
+                        size="xs"
+                        online={u.online}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-xs font-bold text-[#1F2937]">{u.name}</p>
+                        <p className="truncate text-[10px] text-slate-500">@{u.username}</p>
+                      </div>
+                      {picked && (
+                        <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#0EA5A4] text-white">
+                          <Check className="h-2.5 w-2.5" />
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div>
@@ -160,10 +180,12 @@ export const SyncModal: React.FC<SyncModalProps> = ({ open, onClose, onCreated }
 
         <button
           type="submit"
-          disabled={selectedIds.length === 0}
+          disabled={selectedIds.length === 0 || busy}
           className="mt-5 w-full rounded-2xl bg-[#0EA5A4] py-3 text-sm font-bold text-white shadow-sm disabled:opacity-40"
         >
-          Start Sync ({selectedIds.length + 1} {selectedIds.length + 1 === 2 ? 'person pair' : 'people'})
+          {busy
+            ? 'Creating sync…'
+            : `Start Sync (${selectedIds.length + 1} ${selectedIds.length + 1 === 2 ? 'person pair' : 'people'})`}
         </button>
       </form>
     </div>

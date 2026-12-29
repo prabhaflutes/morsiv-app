@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { X } from 'lucide-react';
-import { PHOTOS, SPINE_PALETTE } from '../../data/seed';
+import { DEFAULT_COVERS, SPINE_PALETTE } from '../../data/palette';
 import type { MediaType, OpenLibrary } from '../../types';
 
 interface ContributeModalProps {
@@ -19,14 +19,10 @@ interface ContributeModalProps {
   }) => void;
 }
 
-const SAMPLE_THUMBS = [
-  { label: 'Mountain', url: PHOTOS.manaliSnow },
-  { label: 'Coffee', url: PHOTOS.coffeePour },
-  { label: 'Cycling', url: PHOTOS.cyclingGolden },
-  { label: 'PCB', url: PHOTOS.pcbMacro },
-  { label: 'Forest', url: PHOTOS.forestMist },
-  { label: 'Vinyl', url: PHOTOS.vinylMusic },
-];
+const SAMPLE_THUMBS = DEFAULT_COVERS.map((url, idx) => ({
+  label: `Cover ${idx + 1}`,
+  url,
+}));
 
 export const ContributeModal: React.FC<ContributeModalProps> = ({
   library,

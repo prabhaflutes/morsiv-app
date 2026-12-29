@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Trash2, X } from 'lucide-react';
-import { SPINE_PALETTE } from '../../data/seed';
+import { SPINE_PALETTE } from '../../data/palette';
 import type { LibraryItem, Shelf } from '../../types';
 
 interface EditItemModalProps {

@@ -1,56 +1,97 @@
 import React, { useEffect } from 'react';
+import { Loader2 } from 'lucide-react';
 import { APP_NAME } from './config/brand';
 import { AppProvider, useApp } from './context/AppContext';
+import { isFirebaseConfigured } from './services/firebase';
 import { BottomNav } from './components/BottomNav';
 import { CallOverlay } from './components/modals/CallOverlay';
+import { AuthPage } from './pages/AuthPage';
 import { ChatsPage } from './pages/ChatsPage';
 import { ChatRoom } from './pages/ChatRoom';
 import { FeedPage } from './pages/FeedPage';
 import { LibraryPage } from './pages/LibraryPage';
+import { OnboardingPage } from './pages/OnboardingPage';
 import { SearchPage } from './pages/SearchPage';
 
 const AppShell: React.FC = () => {
-  const { activeTab, setActiveTab, activeChatId, toast } = useApp();
+  const {
+    state,
+    authReady,
+    firebaseUser,
+    needsOnboarding,
+    completeOnboarding,
+    signOut,
+    activeTab,
+    setActiveTab,
+    activeChatId,
+    toast,
+  } = useApp();
 
   useEffect(() => {
     document.title = APP_NAME;
   }, []);
 
+  if (!authReady) {
+    return (
+      <div className="flex min-h-[100dvh] w-full flex-col items-center justify-center bg-[#FBF8F3] text-[#1F2937]">
+        <Loader2 className="h-8 w-8 animate-spin text-[#0EA5A4]" />
+        <p className="mt-3 text-xs font-semibold text-slate-500">Loading {APP_NAME}…</p>
+      </div>
+    );
+  }
+
   return (
     <div className="flex min-h-[100dvh] w-full justify-center bg-[#E8ECEE] sm:py-3">
-      {/* Mobile-first shell (`max-w-md mx-auto` on desktop, full-screen on mobile) */}
       <div
         className={`relative flex w-full max-w-md flex-col overflow-hidden bg-white shadow-[0_20px_60px_-20px_rgba(31,41,55,0.22)] sm:rounded-[38px] sm:border sm:border-slate-200/80 ${
-          activeTab === 'feed' ? 'h-[100dvh] sm:h-[calc(100dvh-24px)]' : 'min-h-[100dvh] sm:min-h-[calc(100dvh-24px)]'
+          activeTab === 'feed' && state.currentUser
+            ? 'h-[100dvh] sm:h-[calc(100dvh-24px)]'
+            : 'min-h-[100dvh] sm:min-h-[calc(100dvh-24px)]'
         }`}
       >
-        <main className={`flex-1 ${activeTab === 'feed' ? 'h-full overflow-hidden' : 'overflow-y-auto no-scrollbar'}`}>
-          {activeTab === 'chats' && <ChatsPage />}
-          {activeTab === 'feed' && <FeedPage />}
-          {activeTab === 'library' && <LibraryPage />}
-          {activeTab === 'search' && <SearchPage />}
-        </main>
-
-        {/* Active Chat Room overlays Chats tab */}
-        {activeChatId && <ChatRoom />}
-
-        {/* Fixed 4-tab Bottom Navigation Bar */}
-        {!activeChatId && (
-          <BottomNav
-            activeTab={activeTab}
-            onSelect={(t) => setActiveTab(t)}
-            overlay={activeTab === 'feed'}
+        {!isFirebaseConfigured || !firebaseUser ? (
+          <AuthPage />
+        ) : needsOnboarding || !state.currentUser ? (
+          <OnboardingPage
+            uid={firebaseUser.uid}
+            suggestedName={firebaseUser.displayName ?? ''}
+            onComplete={completeOnboarding}
+            onSignOut={signOut}
           />
+        ) : (
+          <>
+            <main
+              className={`flex-1 ${
+                activeTab === 'feed'
+                  ? 'h-full overflow-hidden'
+                  : 'overflow-y-auto no-scrollbar'
+              }`}
+            >
+              {activeTab === 'chats' && <ChatsPage />}
+              {activeTab === 'feed' && <FeedPage />}
+              {activeTab === 'library' && <LibraryPage />}
+              {activeTab === 'search' && <SearchPage />}
+            </main>
+
+            {activeChatId && <ChatRoom />}
+
+            {!activeChatId && (
+              <BottomNav
+                activeTab={activeTab}
+                onSelect={(t) => setActiveTab(t)}
+                overlay={activeTab === 'feed'}
+              />
+            )}
+
+            <CallOverlay />
+          </>
         )}
 
-        {/* Active Call Overlay */}
-        <CallOverlay />
-
-        {/* Subtle Floating Toast */}
+        {/* Subtle Floating Toast positioned cleanly below Feed top Sync Bar */}
         {toast && (
           <div
             className={`pointer-events-none fixed right-0 left-0 z-[60] mx-auto flex max-w-md justify-center px-4 animate-slide-up ${
-              activeTab === 'feed' ? 'top-[80px]' : 'top-5'
+              activeTab === 'feed' && state.currentUser ? 'top-[80px]' : 'top-5'
             }`}
           >
             <div

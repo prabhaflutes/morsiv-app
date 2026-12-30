@@ -1,11 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeft,
+  Camera,
   ChevronRight,
   Film,
   Globe,
-  ImagePlus,
+  Image as ImageIcon,
   Loader2,
   Lock,
+  MapPin,
+  BookOpen,
   Tag,
   Type,
   UserCheck,
@@ -23,11 +27,11 @@ import { AudienceModal } from './AudienceModal';
 import { TagPeopleModal } from './TagPeopleModal';
 import type { AspectMode, MediaType, TaggedUser, Visibility } from '../../types';
 
-const ASPECT_MODES: Array<{ id: AspectMode; label: string; cls: string }> = [
-  { id: 'original', label: 'Original', cls: '' },
-  { id: '1:1', label: '1:1', cls: 'aspect-square' },
-  { id: '4:5', label: '4:5', cls: 'aspect-[4/5]' },
-  { id: '16:9', label: '16:9', cls: 'aspect-video' },
+const ASPECT_MODES: Array<{ id: AspectMode; label: string }> = [
+  { id: 'original', label: 'Original' },
+  { id: '1:1', label: '1:1' },
+  { id: '4:5', label: '4:5' },
+  { id: '16:9', label: '16:9' },
 ];
 
 interface CreatePostModalProps {
@@ -49,30 +53,14 @@ interface CreatePostModalProps {
   }) => Promise<void>;
 }
 
-const AUDIENCE_BADGE: Record<
+const AUDIENCE_META: Record<
   Visibility,
-  { label: string; icon: React.FC<{ className?: string }>; cls: string }
+  { label: string; icon: React.FC<{ className?: string }> }
 > = {
-  public: {
-    label: 'Public (Everyone)',
-    icon: Globe,
-    cls: 'border-[#0EA5A4]/40 bg-[#E6F6F6] text-[#0B8786] dark:bg-teal-950/60 dark:text-teal-300',
-  },
-  friends: {
-    label: 'Private / Friends Only',
-    icon: Users,
-    cls: 'border-sky-300 bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300',
-  },
-  specific: {
-    label: 'Specific People',
-    icon: UserCheck,
-    cls: 'border-violet-300 bg-violet-50 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300',
-  },
-  private: {
-    label: 'Only Me',
-    icon: Lock,
-    cls: 'border-amber-300 bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300',
-  },
+  public: { label: 'Public (Everyone)', icon: Globe },
+  friends: { label: 'Friends Only', icon: Users },
+  specific: { label: 'Specific People', icon: UserCheck },
+  private: { label: 'Only Me', icon: Lock },
 };
 
 export const CreatePostModal: React.FC<CreatePostModalProps> = ({
@@ -85,13 +73,13 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
     state.currentUser?.isPrivateProfile ?? state.currentUser?.settings?.privacy?.isPrivateProfile
   );
 
-  const [mediaType, setMediaType] = useState<MediaType>('post');
-  const [textOnly, setTextOnly] = useState(false);
+  const [step, setStep] = useState<1 | 2>(1);
+  const [mode, setMode] = useState<'post' | 'reel' | 'text'>('post');
   const [aspectMode, setAspectMode] = useState<AspectMode>('original');
   const [pickedFile, setPickedFile] = useState<File | null>(null);
-  const [previewUrl, setPreviewUrl] = useState<string>('');
-  const [videoThumbDataUrl, setVideoThumbDataUrl] = useState<string>('');
-  const [uploadProgress, setUploadProgress] = useState<number>(0);
+  const [previewUrl, setPreviewUrl] = useState('');
+  const [videoThumbDataUrl, setVideoThumbDataUrl] = useState('');
+  const [uploadProgress, setUploadProgress] = useState(0);
 
   const [caption, setCaption] = useState('');
   const [location, setLocation] = useState('');
@@ -103,75 +91,82 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
   const [audienceOpen, setAudienceOpen] = useState(false);
   const [tagOpen, setTagOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const fileRef = useRef<HTMLInputElement | null>(null);
 
-  // Smart default audience whenever modal opens
+  const galleryRef = useRef<HTMLInputElement | null>(null);
+  const cameraRef = useRef<HTMLInputElement | null>(null);
+
   useEffect(() => {
     if (open) {
+      setStep(1);
       setVisibility(isPrivateAccount ? 'friends' : 'public');
       setAspectMode('original');
       setAllowedUids([]);
       setTaggedUsers([]);
-      setError(null);
       setUploadProgress(0);
     } else {
       if (previewUrl.startsWith('blob:')) URL.revokeObjectURL(previewUrl);
       setPreviewUrl('');
       setPickedFile(null);
       setVideoThumbDataUrl('');
+      setCaption('');
+      setLocation('');
+      setBookTitle('');
     }
   }, [open, isPrivateAccount]);
 
   if (!open) return null;
 
-  const isReel = mediaType === 'reel';
+  const isReel = mode === 'reel';
+  const isText = mode === 'text';
 
-  const handleModeChange = (next: MediaType) => {
-    setMediaType(next);
-    setTextOnly(false);
+  const switchMode = (next: 'post' | 'reel' | 'text') => {
+    setMode(next);
     setAspectMode('original');
-    if (previewUrl.startsWith('blob:')) URL.revokeObjectURL(previewUrl);
-    setPreviewUrl('');
-    setPickedFile(null);
-    setVideoThumbDataUrl('');
-    setError(null);
+    if (next === 'text') {
+      if (previewUrl.startsWith('blob:')) URL.revokeObjectURL(previewUrl);
+      setPreviewUrl('');
+      setPickedFile(null);
+      setVideoThumbDataUrl('');
+    } else if (next === 'reel' && pickedFile && !pickedFile.type.startsWith('video/')) {
+      if (previewUrl.startsWith('blob:')) URL.revokeObjectURL(previewUrl);
+      setPreviewUrl('');
+      setPickedFile(null);
+      setVideoThumbDataUrl('');
+    } else if (next === 'post' && pickedFile && pickedFile.type.startsWith('video/')) {
+      if (previewUrl.startsWith('blob:')) URL.revokeObjectURL(previewUrl);
+      setPreviewUrl('');
+      setPickedFile(null);
+      setVideoThumbDataUrl('');
+    }
   };
 
   const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    setError(null);
     if (previewUrl.startsWith('blob:')) URL.revokeObjectURL(previewUrl);
     const localUrl = URL.createObjectURL(file);
     setPickedFile(file);
     setPreviewUrl(localUrl);
-    setTextOnly(false);
-
     if (file.type.startsWith('video/')) {
+      setMode('reel');
       const { dataUrl } = await extractVideoThumbnail(file);
       setVideoThumbDataUrl(dataUrl);
     } else {
+      setMode('post');
       setVideoThumbDataUrl('');
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
+  const canProceed = isText || Boolean(pickedFile);
 
+  const handleSubmit = async () => {
     if (!caption.trim()) {
-      setError('Please write a caption.');
+      showToast('Please write a caption.', 'slate');
       return;
     }
-
-    if (!textOnly && !pickedFile) {
-      setError(
-        isReel
-          ? 'Please pick a video from your gallery or camera.'
-          : 'Please pick a photo from your gallery/camera, or switch to Text Only.'
-      );
+    if (!isText && !pickedFile) {
+      setStep(1);
       return;
     }
 
@@ -182,7 +177,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
       let videoUrl: string | undefined;
       let aspectRatio: number | undefined;
 
-      if (!textOnly && pickedFile) {
+      if (!isText && pickedFile) {
         const uploaded = await uploadMediaFile(pickedFile, {
           onProgress: setUploadProgress,
           extractedThumbDataUrl: videoThumbDataUrl || undefined,
@@ -196,10 +191,10 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
 
       await onPublish({
         caption: caption.trim(),
-        mediaType,
+        mediaType: isReel ? 'reel' : 'post',
         imageUrl,
         ...(videoUrl ? { videoUrl } : {}),
-        ...(textOnly ? { isTextOnly: true } : {}),
+        ...(isText ? { isTextOnly: true } : {}),
         ...(aspectRatio ? { aspectRatio } : {}),
         aspectMode,
         visibility,
@@ -209,293 +204,337 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
         suggestedBookTitle: bookTitle.trim(),
       });
 
-      setCaption('');
-      setLocation('');
-      setBookTitle('');
-      setPickedFile(null);
-      setPreviewUrl('');
-      setVideoThumbDataUrl('');
-      setTaggedUsers([]);
-      setAllowedUids([]);
-      setUploadProgress(0);
       onClose();
     } catch (err) {
-      const msg = formatFirebaseError(err);
-      setError(msg);
-      showToast(msg, 'slate');
+      showToast(formatFirebaseError(err), 'slate');
     } finally {
       setBusy(false);
     }
   };
 
-  const aud = AUDIENCE_BADGE[visibility];
+  const mediaAspectCls =
+    aspectMode === '1:1'
+      ? 'aspect-square w-full object-cover'
+      : aspectMode === '4:5'
+        ? 'aspect-[4/5] max-h-full w-full object-cover'
+        : aspectMode === '16:9'
+          ? 'aspect-video w-full object-cover'
+          : 'max-h-full max-w-full object-contain';
+
+  const aud = AUDIENCE_META[visibility];
   const AudIcon = aud.icon;
 
   return (
     <>
-      <div
-        className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 backdrop-blur-sm sm:items-center sm:p-4 animate-fade-in"
-        onClick={onClose}
-      >
-        <form
-          onSubmit={handleSubmit}
-          className="safe-bottom max-h-[92vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 shadow-2xl sm:rounded-3xl animate-slide-up dark:bg-slate-900"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div className="mb-3.5 flex items-center justify-between">
-            <h2 className="text-base font-extrabold text-[#1F2937] dark:text-white">
-              Create {isReel ? 'Reel' : mediaType === 'story' ? 'Story' : 'Post'}
-            </h2>
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-full p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-              aria-label="Close post modal"
-            >
-              <X className="h-5 w-5" />
-            </button>
-          </div>
+      <div className="fixed inset-0 z-[70] mx-auto flex max-w-md flex-col bg-white dark:bg-slate-950 animate-fade-in">
+        {/* Hidden pickers */}
+        <input
+          ref={galleryRef}
+          type="file"
+          accept={isReel ? 'video/*' : 'image/*'}
+          onChange={handleFile}
+          className="hidden"
+        />
+        <input
+          ref={cameraRef}
+          type="file"
+          accept={isReel ? 'video/*' : 'image/*'}
+          capture="environment"
+          onChange={handleFile}
+          className="hidden"
+        />
 
-          {error && (
-            <div className="mb-3 rounded-2xl bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
-              {error}
-            </div>
-          )}
-
-          {/* Media Type Selector: Post | Reel | Story */}
-          <div className="mb-3 grid grid-cols-3 gap-1.5 rounded-full bg-[#F4F5F7] p-1 text-xs font-bold dark:bg-slate-800">
-            {(['post', 'reel', 'story'] as MediaType[]).map((mt) => (
+        {step === 1 ? (
+          /* ================= STEP 1: PICK & PREVIEW ================= */
+          <div className="flex flex-1 flex-col bg-[#0A0A0C] text-white">
+            {/* Step 1 Header */}
+            <header className="safe-top flex items-center justify-between px-4 pt-3 pb-3">
               <button
-                key={mt}
                 type="button"
-                onClick={() => handleModeChange(mt)}
-                className={`rounded-full py-2 capitalize transition ${
-                  mediaType === mt
-                    ? 'bg-white text-[#0EA5A4] shadow-2xs dark:bg-slate-900'
-                    : 'text-slate-600 dark:text-slate-300'
-                }`}
+                onClick={onClose}
+                className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-white/10"
+                aria-label="Close composer"
               >
-                {mt}
+                <X className="h-5 w-5" />
               </button>
-            ))}
-          </div>
-
-          {/* Instagram-style Gallery / Camera Uploader (ZERO paste-URL inputs!) */}
-          {!isReel && (
-            <div className="mb-2.5 flex justify-end">
+              <h2 className="text-[15px] font-extrabold">
+                {isReel ? 'New Reel' : isText ? 'Text Post' : 'New Post'}
+              </h2>
               <button
                 type="button"
-                onClick={() => {
-                  setTextOnly((v) => !v);
-                  if (!textOnly) {
-                    setPickedFile(null);
-                    setPreviewUrl('');
-                  }
-                }}
-                className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-bold transition ${
-                  textOnly
-                    ? 'bg-[#0EA5A4] text-white'
-                    : 'bg-[#F4F5F7] text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                }`}
+                disabled={!canProceed}
+                onClick={() => setStep(2)}
+                className="rounded-full bg-[#0EA5A4] px-4 py-1.5 text-xs font-extrabold text-white transition active:scale-95 disabled:opacity-35"
               >
-                <Type className="h-3 w-3" />
-                {textOnly ? 'Text-Only Post On' : 'Text Only'}
+                Next
               </button>
-            </div>
-          )}
+            </header>
 
-          {!textOnly ? (
-            <div className="mb-3 space-y-2">
-              <button
-                type="button"
-                onClick={() => fileRef.current?.click()}
-                className="relative flex max-h-64 min-h-[12rem] w-full flex-col items-center justify-center overflow-hidden rounded-2xl border-2 border-dashed border-slate-200 bg-neutral-950/90 text-slate-500 transition hover:border-[#0EA5A4] dark:border-slate-700 dark:bg-black"
-              >
-                {previewUrl ? (
-                  isReel || pickedFile?.type.startsWith('video/') ? (
-                    <video
-                      src={previewUrl}
-                      poster={videoThumbDataUrl || undefined}
-                      controls
-                      muted
-                      playsInline
-                      className={`max-h-64 w-full bg-black ${
-                        aspectMode === '1:1'
-                          ? 'aspect-square object-cover'
-                          : aspectMode === '4:5'
-                            ? 'aspect-[4/5] object-cover'
-                            : aspectMode === '16:9'
-                              ? 'aspect-video object-cover'
-                              : 'object-contain'
-                      }`}
-                      onClick={(e) => e.stopPropagation()}
-                    />
-                  ) : (
+            {/* Preview Stage */}
+            <div className="relative flex flex-1 items-center justify-center overflow-hidden bg-[#111216]">
+              {isText ? (
+                <div className="flex h-full w-full flex-col items-center justify-center bg-gradient-to-br from-[#0D6E68] via-[#0EA5A4] to-[#0E7490] px-8 text-center">
+                  <Type className="mb-3 h-10 w-10 text-white/85" />
+                  <p className="text-xl font-extrabold leading-snug text-white">
+                    Share a thought with your circle
+                  </p>
+                  <p className="mt-2 text-xs text-white/75">
+                    Write your message on the next screen
+                  </p>
+                </div>
+              ) : previewUrl ? (
+                <>
+                  {!isReel && (
                     <img
                       src={previewUrl}
-                      alt="Preview"
-                      className={`max-h-64 w-full ${
-                        aspectMode === '1:1'
-                          ? 'aspect-square object-cover'
-                          : aspectMode === '4:5'
-                            ? 'aspect-[4/5] object-cover'
-                            : aspectMode === '16:9'
-                              ? 'aspect-video object-cover'
-                              : 'object-contain'
-                      }`}
+                      alt=""
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover opacity-30 blur-2xl"
                     />
-                  )
-                ) : (
-                  <>
-                    {isReel ? (
-                      <Film className="mb-1.5 h-8 w-8 text-[#0EA5A4]" />
+                  )}
+                  <div className="relative z-10 flex h-full w-full items-center justify-center">
+                    {isReel || pickedFile?.type.startsWith('video/') ? (
+                      <video
+                        src={previewUrl}
+                        poster={videoThumbDataUrl || undefined}
+                        controls
+                        muted
+                        playsInline
+                        className={mediaAspectCls}
+                      />
                     ) : (
-                      <ImagePlus className="mb-1.5 h-8 w-8 text-[#0EA5A4]" />
+                      <img src={previewUrl} alt="Selected preview" className={mediaAspectCls} />
                     )}
-                    <span className="text-xs font-bold text-[#1F2937] dark:text-white">
-                      {isReel
-                        ? 'Tap to pick Video from Gallery / Camera'
-                        : 'Tap to pick Photo from Gallery / Camera'}
-                    </span>
-                    <span className="mt-1 text-[10.5px] text-slate-400">
-                      {isReel
-                        ? 'Auto-generates cover thumbnail • Cloudinary upload'
-                        : 'Auto-compressed • Direct Cloudinary upload'}
-                    </span>
-                  </>
-                )}
-              </button>
-              <input
-                ref={fileRef}
-                type="file"
-                accept={isReel ? 'video/*' : 'image/*'}
-                onChange={handleFile}
-                className="hidden"
-              />
-              {previewUrl && (
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                      {pickedFile?.name}
-                      {videoThumbDataUrl ? ' • Cover frame captured' : ''}
-                    </span>
+                  </div>
+                </>
+              ) : (
+                <div className="flex flex-col items-center px-8 text-center">
+                  <span className="mb-4 inline-flex h-16 w-16 items-center justify-center rounded-full bg-white/10">
+                    {isReel ? (
+                      <Film className="h-7 w-7 text-teal-300" />
+                    ) : (
+                      <ImageIcon className="h-7 w-7 text-teal-300" />
+                    )}
+                  </span>
+                  <h3 className="text-lg font-extrabold text-white">
+                    {isReel ? 'Choose a video for your Reel' : 'Choose a photo'}
+                  </h3>
+                  <p className="mt-1.5 text-xs text-white/60">
+                    Full original framing is preserved by default.
+                  </p>
+                  <div className="mt-6 flex items-center gap-3">
                     <button
                       type="button"
-                      onClick={() => fileRef.current?.click()}
-                      className="font-bold text-[#0EA5A4]"
+                      onClick={() => galleryRef.current?.click()}
+                      className="inline-flex items-center gap-2 rounded-full bg-[#0EA5A4] px-5 py-2.5 text-xs font-extrabold text-white shadow-lg active:scale-95"
                     >
-                      Change
+                      <ImageIcon className="h-4 w-4" />
+                      Gallery
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => cameraRef.current?.click()}
+                      className="inline-flex items-center gap-2 rounded-full bg-white/15 px-5 py-2.5 text-xs font-extrabold text-white backdrop-blur-md active:scale-95"
+                    >
+                      <Camera className="h-4 w-4" />
+                      Camera
                     </button>
                   </div>
+                </div>
+              )}
+            </div>
+
+            {/* Bottom Controls: Change/Aspect pills + Post | Reel | Text Switcher */}
+            <div className="safe-bottom space-y-3 bg-[#0A0A0C] px-4 pt-3 pb-4">
+              {!isText && previewUrl && (
+                <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
                     {ASPECT_MODES.map((am) => (
                       <button
                         key={am.id}
                         type="button"
                         onClick={() => setAspectMode(am.id)}
-                        className={`flex-1 rounded-full py-1.5 text-[11px] font-bold transition ${
+                        className={`rounded-full px-3 py-1 text-[11px] font-bold transition ${
                           aspectMode === am.id
-                            ? 'bg-[#0EA5A4] text-white'
-                            : 'bg-[#F4F5F7] text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                            ? 'bg-white text-slate-900'
+                            : 'bg-white/10 text-white/75'
                         }`}
                       >
                         {am.label}
                       </button>
                     ))}
                   </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => galleryRef.current?.click()}
+                      className="rounded-full bg-white/10 px-3 py-1 text-[11px] font-bold text-teal-300"
+                    >
+                      Change
+                    </button>
+                  </div>
                 </div>
               )}
-            </div>
-          ) : (
-            <div className="mb-3 flex h-28 items-center justify-center rounded-2xl bg-gradient-to-br from-[#0EA5A4] to-[#0E7490] px-5 text-center text-sm font-bold text-white shadow-inner">
-              {caption.trim() || 'Your text post preview appears here...'}
-            </div>
-          )}
 
-          {/* Upload Progress Bar */}
-          {busy && !textOnly && (
-            <div className="mb-3">
-              <div className="mb-1 flex justify-between text-[10.5px] font-bold text-[#0EA5A4]">
-                <span>Uploading {isReel ? 'Reel' : 'Media'}...</span>
-                <span>{uploadProgress}%</span>
-              </div>
-              <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
-                <div
-                  className="h-full rounded-full bg-[#0EA5A4] transition-all duration-150"
-                  style={{ width: `${uploadProgress}%` }}
-                />
+              <div className="flex items-center justify-center gap-6 border-t border-white/10 pt-3 text-xs font-extrabold uppercase tracking-wider">
+                {(['post', 'reel', 'text'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => switchMode(m)}
+                    className={`transition ${
+                      mode === m ? 'text-[#2DD4BF] scale-105' : 'text-white/50'
+                    }`}
+                  >
+                    {m}
+                  </button>
+                ))}
               </div>
             </div>
-          )}
-
-          <div className="space-y-2.5">
-            {/* Caption with live @mentions autocomplete */}
-            <MentionInput
-              multiline
-              rows={2}
-              required
-              value={caption}
-              onChange={setCaption}
-              placeholder="Write a caption... type @ to mention or # for hashtags"
-              className="w-full resize-none rounded-2xl border border-slate-200 bg-[#F4F5F7] px-3.5 py-2.5 text-sm outline-none focus:border-[#0EA5A4] focus:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-            />
-
-            <div className="grid grid-cols-2 gap-2">
-              <input
-                type="text"
-                value={bookTitle}
-                onChange={(e) => setBookTitle(e.target.value)}
-                maxLength={20}
-                placeholder="Book spine title (opt.)"
-                className="w-full rounded-2xl border border-slate-200 bg-[#F4F5F7] px-3 py-2 text-xs outline-none focus:border-[#0EA5A4] focus:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-              />
-              <input
-                type="text"
-                value={location}
-                onChange={(e) => setLocation(e.target.value)}
-                placeholder="Location (opt.)"
-                className="w-full rounded-2xl border border-slate-200 bg-[#F4F5F7] px-3 py-2 text-xs outline-none focus:border-[#0EA5A4] focus:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-              />
-            </div>
-
-            {/* Tag People / Add to Post */}
-            <button
-              type="button"
-              onClick={() => setTagOpen(true)}
-              className="flex w-full items-center justify-between rounded-2xl border border-slate-200 bg-[#F4F5F7] px-3.5 py-2.5 text-xs font-bold text-[#1F2937] dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-            >
-              <span className="inline-flex items-center gap-2">
-                <Tag className="h-4 w-4 text-[#0EA5A4]" />
-                Tag People
-                {taggedUsers.length > 0 && ` (${taggedUsers.length})`}
-              </span>
-              <ChevronRight className="h-4 w-4 text-slate-400" />
-            </button>
-
-            {/* Smart Default Audience Selector */}
-            <button
-              type="button"
-              onClick={() => setAudienceOpen(true)}
-              className={`flex w-full items-center justify-between rounded-2xl border px-3.5 py-2.5 text-left text-xs font-bold transition ${aud.cls}`}
-            >
-              <span className="inline-flex items-center gap-2">
-                <AudIcon className="h-4 w-4" />
-                Audience: {aud.label}
-                {visibility === 'specific' && allowedUids.length > 0 && ` (${allowedUids.length})`}
-              </span>
-              <ChevronRight className="h-4 w-4 opacity-70" />
-            </button>
           </div>
+        ) : (
+          /* ================= STEP 2: DETAILS & SHARE ================= */
+          <div className="flex flex-1 flex-col bg-white text-[#1F2937] dark:bg-slate-950 dark:text-white">
+            {/* Step 2 Header with slim integrated progress bar */}
+            <header className="safe-top relative flex items-center justify-between border-b border-slate-100 px-3 pt-3 pb-3 dark:border-slate-800">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setStep(1)}
+                className="inline-flex h-9 w-9 items-center justify-center rounded-full hover:bg-[#F4F5F7] dark:hover:bg-slate-800"
+                aria-label="Back to preview"
+              >
+                <ArrowLeft className="h-5 w-5" />
+              </button>
+              <h2 className="text-[15px] font-extrabold">
+                {isReel ? 'New Reel' : isText ? 'New Text Post' : 'New Post'}
+              </h2>
+              <div className="w-9" />
 
-          <button
-            type="submit"
-            disabled={busy}
-            className="mt-4 flex w-full items-center justify-center gap-2 rounded-2xl bg-[#0EA5A4] py-3 text-sm font-bold text-white shadow-sm disabled:opacity-50"
-          >
-            {busy && <Loader2 className="h-4 w-4 animate-spin" />}
-            Publish {isReel ? 'Reel' : mediaType === 'story' ? 'Story' : 'Post'}
-          </button>
-        </form>
+              {busy && !isText && (
+                <div className="absolute inset-x-0 bottom-0 h-[3px] bg-slate-100 dark:bg-slate-800">
+                  <div
+                    className="h-full bg-[#0EA5A4] transition-all duration-150"
+                    style={{ width: `${uploadProgress}%` }}
+                  />
+                </div>
+              )}
+            </header>
+
+            <div className="flex-1 overflow-y-auto px-4 py-4">
+              {/* Compact rounded thumbnail + borderless caption composer */}
+              <div className="flex items-start gap-3 border-b border-slate-100 pb-4 dark:border-slate-800">
+                {!isText && (
+                  <div className="relative h-[68px] w-[68px] shrink-0 overflow-hidden rounded-xl bg-slate-100 dark:bg-slate-800">
+                    {isReel && videoThumbDataUrl ? (
+                      <img src={videoThumbDataUrl} alt="Reel cover" className="h-full w-full object-cover" />
+                    ) : isReel ? (
+                      <div className="flex h-full w-full items-center justify-center bg-slate-900 text-teal-300">
+                        <Film className="h-6 w-6" />
+                      </div>
+                    ) : (
+                      <img src={previewUrl} alt="Thumbnail" className="h-full w-full object-cover" />
+                    )}
+                    {isReel && (
+                      <span className="absolute bottom-1 right-1 rounded bg-black/70 px-1 py-0.5 text-[8px] font-bold text-white">
+                        REEL
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                <div className="min-w-0 flex-1">
+                  <MentionInput
+                    multiline
+                    rows={isText ? 5 : 3}
+                    value={caption}
+                    onChange={setCaption}
+                    placeholder={
+                      isText
+                        ? "What's on your mind? Type @ to mention..."
+                        : 'Write a caption... type @ to mention or # for hashtags'
+                    }
+                    className="w-full resize-none bg-transparent text-sm leading-relaxed text-[#1F2937] outline-none placeholder:text-slate-400 dark:text-white"
+                  />
+                </div>
+              </div>
+
+              {/* Hairline-separated details rows */}
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setTagOpen(true)}
+                  className="flex w-full items-center justify-between py-3.5 text-left"
+                >
+                  <span className="inline-flex items-center gap-3 text-[13.5px] font-semibold">
+                    <Tag className="h-4.5 w-4.5 text-[#0EA5A4]" />
+                    Tag People
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500">
+                    {taggedUsers.length > 0 ? `${taggedUsers.length} tagged` : ''}
+                    <ChevronRight className="h-4 w-4 text-slate-400" />
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setAudienceOpen(true)}
+                  className="flex w-full items-center justify-between py-3.5 text-left"
+                >
+                  <span className="inline-flex items-center gap-3 text-[13.5px] font-semibold">
+                    <AudIcon className="h-4.5 w-4.5 text-[#0EA5A4]" />
+                    Audience
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-xs font-bold text-[#0EA5A4]">
+                    {aud.label}
+                    {visibility === 'specific' && allowedUids.length > 0 && ` (${allowedUids.length})`}
+                    <ChevronRight className="h-4 w-4 opacity-70" />
+                  </span>
+                </button>
+
+                <div className="flex items-center gap-3 py-3">
+                  <MapPin className="h-4.5 w-4.5 shrink-0 text-slate-400" />
+                  <input
+                    type="text"
+                    value={location}
+                    onChange={(e) => setLocation(e.target.value)}
+                    placeholder="Add location (optional)"
+                    className="w-full bg-transparent text-[13.5px] outline-none placeholder:text-slate-400"
+                  />
+                </div>
+
+                <div className="flex items-center gap-3 py-3">
+                  <BookOpen className="h-4.5 w-4.5 shrink-0 text-slate-400" />
+                  <input
+                    type="text"
+                    value={bookTitle}
+                    onChange={(e) => setBookTitle(e.target.value)}
+                    maxLength={20}
+                    placeholder="Library book spine title (optional)"
+                    className="w-full bg-transparent text-[13.5px] outline-none placeholder:text-slate-400"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Bottom Share Button */}
+            <div className="safe-bottom border-t border-slate-100 bg-white px-4 pt-3 pb-4 dark:border-slate-800 dark:bg-slate-950">
+              <button
+                type="button"
+                disabled={busy || !caption.trim()}
+                onClick={() => void handleSubmit()}
+                className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#0EA5A4] py-3.5 text-sm font-extrabold text-white shadow-md transition active:scale-[0.98] disabled:opacity-45"
+              >
+                {busy && <Loader2 className="h-4 w-4 animate-spin" />}
+                {busy && !isText
+                  ? `Uploading ${uploadProgress}%...`
+                  : isReel
+                    ? 'Share Reel'
+                    : 'Share Post'}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       <TagPeopleModal

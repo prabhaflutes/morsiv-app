@@ -11,6 +11,7 @@ import {
   Loader2,
   LogOut,
   Palette,
+  PhoneCall,
   Shield,
   Trash2,
   User,
@@ -20,6 +21,7 @@ import {
 import { APP_NAME } from '../config/brand';
 import { useApp } from '../context/AppContext';
 import { auth } from '../services/firebase';
+import { openAndroidCallSettings } from '../services/callAudioService';
 import type {
   CoScrollInvitePermission,
   LibraryViewMode,
@@ -570,6 +572,50 @@ export const SettingsPage: React.FC = () => {
                 patch((c) => ({ ...c, notifications: { ...c.notifications, soundsHaptics: v } }))
               }
             />
+
+            <div className="pt-3">
+              <div className="flex items-center gap-2">
+                <PhoneCall className="h-4 w-4 text-[#0EA5A4]" />
+                <p className="text-[13px] font-bold text-[#1F2937] dark:text-white">
+                  Keep calls reliable in background
+                </p>
+              </div>
+              <p className="mt-1 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+                Allow full-screen incoming calls and exempt Morsiv from battery restrictions on Android so calls ring even when closed.
+              </p>
+              <div className="mt-2.5 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void openAndroidCallSettings('fullscreen');
+                    showToast('Opening full-screen call settings', 'slate');
+                  }}
+                  className="rounded-xl bg-[#E6F6F6] px-3 py-1.5 text-[11px] font-bold text-[#0B8786] dark:bg-teal-950/60 dark:text-teal-300"
+                >
+                  Full-screen Intent
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void openAndroidCallSettings('battery');
+                    showToast('Opening battery settings', 'slate');
+                  }}
+                  className="rounded-xl bg-[#F4F5F7] px-3 py-1.5 text-[11px] font-bold text-[#1F2937] dark:bg-slate-800 dark:text-white"
+                >
+                  Battery Optimization
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void openAndroidCallSettings('app');
+                    showToast('Opening app info', 'slate');
+                  }}
+                  className="rounded-xl bg-[#F4F5F7] px-3 py-1.5 text-[11px] font-bold text-[#1F2937] dark:bg-slate-800 dark:text-white"
+                >
+                  App Info
+                </button>
+              </div>
+            </div>
           </div>
         </section>
 

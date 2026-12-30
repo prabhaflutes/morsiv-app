@@ -31,7 +31,7 @@ service cloud.firestore {
         && !('privateKeyJwk' in request.resource.data);
       allow delete: if isOwner(uid);
 
-      // Encrypted private vault (E2EE PIN backup) — strictly owner-only
+      // Encrypted private vault (E2EE PIN backup, FCM pushTokens) — strictly owner-only
       match /privateVault/{docId} {
         allow read, write, delete: if isOwner(uid);
       }

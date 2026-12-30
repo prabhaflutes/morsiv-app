@@ -23,9 +23,11 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // Register native CallAudioPlugin before Bridge initialization
+        registerPlugin(CallAudioPlugin.class);
         super.onCreate(savedInstanceState);
 
-        // Prompt once on first app launch for Notifications (API 33+), Microphone, and Camera
+        // Prompt once on first app launch for Notifications (API 33+), Microphone, Camera, and Bluetooth Connect (API 31+)
         requestInitialPermissionsIfNeeded();
 
         // Allow WebView getUserMedia for WebRTC voice/video calls & QR scanner
@@ -77,6 +79,11 @@ public class MainActivity extends BridgeActivity {
                 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED) {
             toAsk.add(Manifest.permission.POST_NOTIFICATIONS);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                && ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT)
+                != PackageManager.PERMISSION_GRANTED) {
+            toAsk.add(Manifest.permission.BLUETOOTH_CONNECT);
         }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {

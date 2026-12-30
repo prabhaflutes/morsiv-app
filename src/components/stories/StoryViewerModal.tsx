@@ -331,8 +331,16 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
           />
         )}
 
+        {currentStory.type !== 'text' && currentStory.textOverlay && (
+          <div className="pointer-events-none absolute inset-x-6 top-1/2 z-20 -translate-y-1/2 text-center">
+            <span className="inline-block rounded-2xl bg-black/45 px-4 py-2 text-xl font-extrabold text-white backdrop-blur-xs">
+              {currentStory.textOverlay}
+            </span>
+          </div>
+        )}
+
         {currentStory.caption && (
-          <div className="pointer-events-none absolute inset-x-4 bottom-6 rounded-2xl bg-black/55 px-4 py-2 text-center text-xs font-medium text-white backdrop-blur-md">
+          <div className="pointer-events-none absolute inset-x-4 bottom-6 z-20 rounded-2xl bg-black/55 px-4 py-2 text-center text-xs font-medium text-white backdrop-blur-md">
             {currentStory.caption}
           </div>
         )}

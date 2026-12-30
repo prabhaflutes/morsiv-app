@@ -42,6 +42,12 @@ jobs:
           VITE_FIREBASE_APP_ID: ${{ secrets.VITE_FIREBASE_APP_ID }}
           VITE_CLOUDINARY_CLOUD_NAME: ${{ secrets.VITE_CLOUDINARY_CLOUD_NAME }}
           VITE_CLOUDINARY_UPLOAD_PRESET: ${{ secrets.VITE_CLOUDINARY_UPLOAD_PRESET }}
+          VITE_PUSH_API_URL: ${{ secrets.VITE_PUSH_API_URL }}
+          VITE_TURN_URL: ${{ secrets.VITE_TURN_URL }}
+          VITE_TURN_USERNAME: ${{ secrets.VITE_TURN_USERNAME }}
+          VITE_TURN_CREDENTIAL: ${{ secrets.VITE_TURN_CREDENTIAL }}
+          VITE_METERED_DOMAIN: ${{ secrets.VITE_METERED_DOMAIN }}
+          VITE_METERED_API_KEY: ${{ secrets.VITE_METERED_API_KEY }}
         run: npm run build
 
       - name: Decode google-services.json (if secret configured)

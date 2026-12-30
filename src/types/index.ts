@@ -137,6 +137,7 @@ export interface UserProfile {
   settings?: UserSettings;
   e2ee?: UserE2eePublic;
   friendIds?: string[];
+  hasPushEnabled?: boolean;
   createdAt?: number;
   // Derived client-side
   isFriend?: boolean;
@@ -387,7 +388,24 @@ export interface ChatThread {
 }
 
 export type CallType = 'audio' | 'video';
-export type CallStatus = 'ringing' | 'connected' | 'ended' | 'declined' | 'missed';
+export type CallStatus =
+  | 'calling'
+  | 'ringing'
+  | 'answered'
+  | 'connected'
+  | 'ended'
+  | 'declined'
+  | 'busy'
+  | 'missed'
+  | 'offline';
+
+export type AudioRoute = 'earpiece' | 'speaker' | 'headset' | 'bluetooth';
+
+export interface CallStats {
+  rttMs: number | null;
+  packetLossPct: number;
+  bars: 0 | 1 | 2 | 3;
+}
 
 export interface CallDoc {
   callId: string;
@@ -402,6 +420,8 @@ export interface CallDoc {
   calleeHandle?: string | null;
   calleeAvatar?: string | null;
   status: CallStatus;
+  calleeAckAt?: unknown;
+  holdBy?: string | null;
   offer?: RTCSessionDescriptionInit | null;
   answer?: RTCSessionDescriptionInit | null;
   createdAt: number;
@@ -424,7 +444,9 @@ export interface CallSession {
   muted: boolean;
   cameraOff: boolean;
   frontCamera: boolean;
+  mirrorFront: boolean;
   speakerOn: boolean;
+  holdBy: string | null;
   startedAt: number;
   connectedAt?: number;
   error?: string | null;
@@ -474,6 +496,7 @@ export interface Story {
   aspectRatio?: number;
   aspectMode?: AspectMode;
   text?: string;
+  textOverlay?: string;
   bgStyle?: string;
   caption?: string;
   visibility: Visibility;

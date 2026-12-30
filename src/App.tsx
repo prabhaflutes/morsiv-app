@@ -50,6 +50,8 @@ const AppShell: React.FC = () => {
     closeE2eeBackupModal,
     incomingCall,
     callSession,
+    callMinimized,
+    setCallMinimized,
     declineCall,
     endCall,
     sharedPreview,
@@ -83,8 +85,12 @@ const AppShell: React.FC = () => {
         setQrScannerOpen(false);
         return;
       }
-      if (callSession) {
-        void endCall();
+      if (callSession && !callMinimized) {
+        if (callSession.status === 'connected') {
+          setCallMinimized(true);
+        } else {
+          void endCall();
+        }
         return;
       }
       if (incomingCall) {
@@ -136,6 +142,8 @@ const AppShell: React.FC = () => {
     qrScannerOpen,
     setQrScannerOpen,
     callSession,
+    callMinimized,
+    setCallMinimized,
     incomingCall,
     declineCall,
     endCall,

@@ -42,11 +42,28 @@ import {
 } from '../services/e2eeService';
 import {
   ActiveCallController,
+  acknowledgeCallRinging,
+  buildIceServers,
   declineIncomingCall,
+  markCallBusy,
+  startHoldChime,
   startWebAudioRingback,
   startWebAudioRingtone,
 } from '../services/callService';
-import { startPresenceManager } from '../services/presenceService';
+import {
+  startCallAudio,
+  stopCallAudio,
+  setCallAudioRoute,
+  setKeepScreenOn,
+  enterAndroidPipMode,
+  type AudioRoutesState,
+} from '../services/callAudioService';
+import {
+  registerPushTokens,
+  unregisterPushToken,
+  sendPushNotification,
+} from '../services/pushService';
+import { formatUserPresence, startPresenceManager } from '../services/presenceService';
 import {
   initLocalNotifications,
   notifyIncomingCall,
@@ -66,8 +83,10 @@ import {
   type AppState,
   type AppViewOverlay,
   type AspectMode,
+  type AudioRoute,
   type CallDoc,
   type CallSession,
+  type CallStats,
   type CallType,
   type ChatMessage,
   type ChatThread,
@@ -237,6 +256,7 @@ interface AppContextValue {
     aspectRatio?: number;
     aspectMode?: AspectMode;
     text?: string;
+    textOverlay?: string;
     bgStyle?: string;
     caption?: string;
     visibility: Visibility;
@@ -264,6 +284,11 @@ interface AppContextValue {
   callSession: CallSession | null;
   localStream: MediaStream | null;
   remoteStream: MediaStream | null;
+  callStats: CallStats | null;
+  audioRoutes: AudioRoutesState;
+  callMinimized: boolean;
+  setCallMinimized: (min: boolean) => void;
+  lastCallReaction: { id: string; emoji: string } | null;
   startCall: (peer: UserProfile, type: CallType, chatId?: string) => Promise<void>;
   acceptCall: () => Promise<void>;
   declineCall: () => Promise<void>;
@@ -271,6 +296,14 @@ interface AppContextValue {
   toggleCallMute: () => void;
   toggleCallCamera: () => void;
   flipCallCamera: () => Promise<void>;
+  toggleHold: () => Promise<void>;
+  setAudioRoute: (route: AudioRoute) => Promise<void>;
+  toggleMirrorFront: () => void;
+  switchCallType: (nextType: CallType) => Promise<void>;
+  sendCallReaction: (emoji: string) => void;
+  enterPip: () => Promise<void>;
+  sendMessageToCallPeer: () => void;
+  callAgain: () => void;
 
   // Profile & Settings
   updateSettings: (next: UserSettings) => Promise<void>;
@@ -484,9 +517,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [callSession, setCallSession] = useState<CallSession | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  const [callStats, setCallStats] = useState<CallStats | null>(null);
+  const [audioRoutes, setAudioRoutes] = useState<AudioRoutesState>({
+    routes: ['earpiece', 'speaker'],
+    active: 'earpiece',
+  });
+  const [callMinimized, setCallMinimized] = useState(false);
+  const [lastCallReaction, setLastCallReaction] = useState<{ id: string; emoji: string } | null>(null);
   const callCtrlRef = useRef<ActiveCallController | null>(null);
+  const callSessionRef = useRef<CallSession | null>(null);
+  const incomingCallRef = useRef<CallDoc | null>(null);
   const stopRingtoneRef = useRef<(() => void) | null>(null);
   const stopRingbackRef = useRef<(() => void) | null>(null);
+  const stopHoldChimeRef = useRef<(() => void) | null>(null);
+  const lastCallPeerRef = useRef<{ peer: UserProfile; type: CallType; chatId: string } | null>(null);
+
+  useEffect(() => {
+    callSessionRef.current = callSession;
+  }, [callSession]);
+  useEffect(() => {
+    incomingCallRef.current = incomingCall;
+  }, [incomingCall]);
 
   const [toast, setToast] = useState<ToastNotice | null>(null);
   const pendingDeepLinkRef = useRef<DeepLinkTarget | null>(parseDeepLinkFromUrl());
@@ -564,6 +615,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         openUserProfile(extra.userId);
       }
     });
+    void registerPushTokens(currentUser.id);
   }, [currentUser?.id, openUserProfile]);
 
   // Apply Light / Dark / System theme and Text Size globally
@@ -724,8 +776,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       callCtrlRef.current = null;
       stopRingtoneRef.current?.();
       stopRingtoneRef.current = null;
+      stopRingbackRef.current?.();
+      stopRingbackRef.current = null;
+      stopHoldChimeRef.current?.();
+      stopHoldChimeRef.current = null;
+      void stopCallAudio();
+      void setKeepScreenOn(false);
       setCallSession(null);
       setIncomingCall(null);
+      setCallMinimized(false);
+      if (prevUid) {
+        await unregisterPushToken(prevUid).catch(() => {});
+      }
       clearSwrCacheForUid(prevUid);
       if (Capacitor.isNativePlatform()) {
         await FirebaseAuthentication.signOut().catch(() => {});
@@ -1133,14 +1195,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         query(collection(db, 'calls'), where('calleeId', '==', uid)),
         (snap) => {
           const now = Date.now();
-          const ringing = snap.docs
+          const activeIncoming = snap.docs
             .map((d) => d.data() as CallDoc)
-            .filter((c) => c.status === 'ringing' && now - (c.createdAt ?? 0) < 60000)
+            .filter(
+              (c) =>
+                (c.status === 'calling' || c.status === 'ringing') &&
+                now - (c.createdAt ?? 0) < 60000
+            )
             .sort((a, b) => b.createdAt - a.createdAt)[0];
 
-          if (ringing && !callCtrlRef.current) {
-            setIncomingCall(ringing);
-          } else if (!ringing) {
+          if (activeIncoming) {
+            const busyWithOther =
+              (callCtrlRef.current && callCtrlRef.current.callId !== activeIncoming.callId) ||
+              (callSessionRef.current && callSessionRef.current.callId !== activeIncoming.callId) ||
+              (incomingCallRef.current && incomingCallRef.current.callId !== activeIncoming.callId);
+
+            if (busyWithOther) {
+              void markCallBusy(activeIncoming.callId);
+              return;
+            }
+
+            if (activeIncoming.status === 'calling') {
+              void acknowledgeCallRinging(activeIncoming.callId);
+            }
+
+            if (!callCtrlRef.current) {
+              setIncomingCall({ ...activeIncoming, status: 'ringing' });
+            }
+          } else {
             setIncomingCall(null);
           }
         },
@@ -1159,7 +1241,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [currentUser?.id]);
 
-  // Play / stop gentle ringtone + vibration + system notification for incoming calls, ringback for outgoing
+  // Play / stop gentle ringtone + vibration + system notification for incoming calls
   useEffect(() => {
     if (incomingCall && !callSession) {
       stopRingtoneRef.current?.();
@@ -1187,10 +1269,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [incomingCall, callSession]);
 
+  // Play single-pulse tone on 'calling' and dual-tone ringback once acknowledged 'ringing'
   useEffect(() => {
-    if (callSession && callSession.direction === 'outgoing' && callSession.status === 'ringing' && !callSession.error) {
+    if (callSession && callSession.direction === 'outgoing' && !callSession.error) {
       stopRingbackRef.current?.();
-      stopRingbackRef.current = startWebAudioRingback();
+      if (callSession.status === 'ringing') {
+        stopRingbackRef.current = startWebAudioRingback();
+      } else if (callSession.status === 'calling') {
+        // Single gentle outgoing pulse
+        let ctx: AudioContext | null = null;
+        try {
+          const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+          ctx = new AudioCtx();
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(425, ctx.currentTime);
+          gain.gain.setValueAtTime(0.001, ctx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.035, ctx.currentTime + 0.03);
+          gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.32);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start();
+          osc.stop(ctx.currentTime + 0.35);
+        } catch {
+          // Ignore
+        }
+        stopRingbackRef.current = () => {
+          if (ctx) void ctx.close().catch(() => {});
+        };
+      } else {
+        stopRingbackRef.current = null;
+      }
     } else {
       stopRingbackRef.current?.();
       stopRingbackRef.current = null;
@@ -1200,6 +1310,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       stopRingbackRef.current = null;
     };
   }, [callSession?.callId, callSession?.direction, callSession?.status, callSession?.error]);
+
+  // Hold chime while call is on hold (for either side)
+  useEffect(() => {
+    if (callSession && callSession.status === 'connected' && callSession.holdBy) {
+      stopHoldChimeRef.current?.();
+      stopHoldChimeRef.current = startHoldChime();
+    } else {
+      stopHoldChimeRef.current?.();
+      stopHoldChimeRef.current = null;
+    }
+    return () => {
+      stopHoldChimeRef.current?.();
+      stopHoldChimeRef.current = null;
+    };
+  }, [callSession?.callId, callSession?.status, callSession?.holdBy]);
+
+  // Keep screen awake during active video calls
+  useEffect(() => {
+    const keepOn = Boolean(
+      callSession &&
+        callSession.type === 'video' &&
+        !callSession.error &&
+        (callSession.status === 'calling' ||
+          callSession.status === 'ringing' ||
+          callSession.status === 'connected')
+    );
+    void setKeepScreenOn(keepOn);
+  }, [callSession?.callId, callSession?.type, callSession?.status, callSession?.error]);
 
   // Real-time messages listener for active open chat + real delivered/read receipts
   useEffect(() => {
@@ -1588,21 +1726,52 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       const chatId = chatIdOverride ?? deterministicPairId(currentUser.id, peer.id);
       const callId = `call_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      lastCallPeerRef.current = { peer, type, chatId };
 
       void hapticLight();
       callCtrlRef.current?.cleanup();
-      const ctrl = new ActiveCallController(callId);
-      callCtrlRef.current = ctrl;
-
-      // Open CallOverlay IMMEDIATELY so tapping Call never appears unresponsive
+      callCtrlRef.current = null;
       setLocalStream(null);
       setRemoteStream(null);
+      setCallStats(null);
+      setCallMinimized(false);
+      setLastCallReaction(null);
+
+      // Immediate offline check: if callee is offline AND has no push token enabled, show Offline state right away
+      const presence = formatUserPresence(peer);
+      if (!presence.isOnline && peer.hasPushEnabled !== true) {
+        setCallSession({
+          callId,
+          chatId,
+          direction: 'outgoing',
+          type,
+          status: 'offline',
+          peerId: peer.id,
+          peerName: peer.name,
+          peerHandle: `@${peer.username}`,
+          peerAvatar: peer.photoUrl,
+          peerInitial: peer.initial,
+          peerAvatarBg: peer.avatarBg,
+          peerAvatarInk: peer.avatarInk,
+          muted: false,
+          cameraOff: type === 'audio',
+          frontCamera: true,
+          mirrorFront: true,
+          speakerOn: type === 'video',
+          holdBy: null,
+          startedAt: Date.now(),
+          error: null,
+        });
+        return;
+      }
+
+      // Open CallOverlay IMMEDIATELY in 'calling' state
       setCallSession({
         callId,
         chatId,
         direction: 'outgoing',
         type,
-        status: 'ringing',
+        status: 'calling',
         peerId: peer.id,
         peerName: peer.name,
         peerHandle: `@${peer.username}`,
@@ -1613,12 +1782,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         muted: false,
         cameraOff: type === 'audio',
         frontCamera: true,
-        speakerOn: true,
+        mirrorFront: true,
+        speakerOn: type === 'video',
+        holdBy: null,
         startedAt: Date.now(),
         error: null,
       });
 
+      const finishAndReset = (delayMs: number) => {
+        void stopCallAudio();
+        void setKeepScreenOn(false);
+        window.setTimeout(() => {
+          setCallSession(null);
+          setLocalStream(null);
+          setRemoteStream(null);
+          setCallStats(null);
+          setCallMinimized(false);
+          callCtrlRef.current = null;
+        }, delayMs);
+      };
+
       try {
+        const audioState = await startCallAudio(type);
+        setAudioRoutes(audioState);
+        setCallSession((prev) =>
+          prev ? { ...prev, speakerOn: audioState.active === 'speaker' } : null
+        );
+
+        const iceServers = await buildIceServers();
+        const ctrl = new ActiveCallController(callId, iceServers);
+        callCtrlRef.current = ctrl;
+
         const local = await ctrl.acquireMedia(type);
         setLocalStream(local);
 
@@ -1637,31 +1831,110 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             calleeAvatar: peer.photoUrl,
           },
           onRemoteTrack: (stream) => setRemoteStream(new MediaStream(stream.getTracks())),
-          onStatusChange: (status) => {
-            setCallSession((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    status,
-                    connectedAt: status === 'connected' ? prev.connectedAt ?? Date.now() : prev.connectedAt,
-                  }
-                : null
-            );
-            if (status === 'ended' || status === 'declined' || status === 'missed') {
+          onStatusChange: (status, holdBy) => {
+            setCallSession((prev) => {
+              if (!prev) return null;
+              const nextHold = holdBy !== undefined ? holdBy : prev.holdBy;
+              if (nextHold !== prev.holdBy && callCtrlRef.current) {
+                // Ensure audio tracks reflect remote hold state
+                const held = Boolean(nextHold);
+                callCtrlRef.current.remoteStream.getAudioTracks().forEach((t) => {
+                  t.enabled = !held;
+                });
+                if (!prev.muted) {
+                  callCtrlRef.current.localStream?.getAudioTracks().forEach((t) => {
+                    t.enabled = !held;
+                  });
+                }
+              }
+              return {
+                ...prev,
+                status,
+                holdBy: nextHold,
+                connectedAt: status === 'connected' ? prev.connectedAt ?? Date.now() : prev.connectedAt,
+              };
+            });
+
+            if (status === 'ended' || status === 'declined' || status === 'busy') {
               showToast(
                 status === 'declined'
                   ? `${peer.name} declined the call`
-                  : status === 'missed'
-                    ? 'No answer'
+                  : status === 'busy'
+                    ? `${peer.name} is on another call`
                     : 'Call ended',
                 'slate'
               );
-              window.setTimeout(() => {
-                setCallSession(null);
-                setLocalStream(null);
-                setRemoteStream(null);
+              if (status === 'busy') {
+                void stopCallAudio();
+                void setKeepScreenOn(false);
                 callCtrlRef.current = null;
-              }, 600);
+                return;
+              }
+              finishAndReset(600);
+            } else if (status === 'offline' || status === 'missed') {
+              void stopCallAudio();
+              void setKeepScreenOn(false);
+              callCtrlRef.current = null;
+              if (status === 'missed') {
+                showToast('No answer', 'slate');
+                window.setTimeout(() => {
+                  setCallSession((p) => (p?.status === 'missed' ? null : p));
+                  setLocalStream(null);
+                  setRemoteStream(null);
+                  setCallStats(null);
+                  setCallMinimized(false);
+                }, 1400);
+              }
+            }
+          },
+          onStats: (stats) => setCallStats(stats),
+          onReaction: (emoji) => {
+            const id = `${Date.now()}-${Math.random()}`;
+            setLastCallReaction({ id, emoji });
+            window.setTimeout(() => {
+              setLastCallReaction((prev) => (prev?.id === id ? null : prev));
+            }, 2200);
+          },
+          onNoAckTimeout: () => {
+            void sendPushNotification({
+              targetUid: peer.id,
+              type: 'call_cancel',
+              title: 'Missed call',
+              body: `Call from ${currentUser.name} timed out`,
+              data: { callId },
+            });
+          },
+          onMissedTimeout: () => {
+            void sendPushNotification({
+              targetUid: peer.id,
+              type: 'call_cancel',
+              title: 'Missed call',
+              body: `Missed ${type} call from ${currentUser.name}`,
+              data: { callId },
+            });
+            void sendPushNotification({
+              targetUid: peer.id,
+              type: 'social',
+              title: `Missed ${type} call`,
+              body: `${currentUser.name} tried to call you`,
+              data: { userId: currentUser.id, chatId },
+            });
+            if (db) {
+              const now = Date.now();
+              void addDoc(collection(db, 'chats', chatId, 'messages'), {
+                senderId: currentUser.id,
+                senderName: currentUser.name,
+                text: `Missed ${type} call`,
+                isSystem: true,
+                timestamp: nowTimeLabel(),
+                createdAtMs: now,
+                status: 'sent',
+              }).catch(() => {});
+              void updateDoc(doc(db, 'chats', chatId), {
+                previewText: `Missed ${type} call`,
+                previewType: type === 'video' ? 'missed_video' : 'missed_voice',
+                updatedAtMs: now,
+              }).catch(() => {});
             }
           },
           onConnectionFailed: (msg) => {
@@ -1669,9 +1942,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setCallSession((prev) => (prev ? { ...prev, error: msg } : null));
           },
         });
+
+        // Fire high-priority background FCM push so killed Android devices wake up and ring!
+        void sendPushNotification({
+          targetUid: peer.id,
+          type: 'incoming_call',
+          title: currentUser.name,
+          body: `Incoming ${type} call`,
+          data: {
+            callId,
+            chatId,
+            callerId: currentUser.id,
+            callerName: currentUser.name,
+            callType: type,
+          },
+        });
       } catch (err) {
-        ctrl.cleanup();
+        callCtrlRef.current?.cleanup();
         callCtrlRef.current = null;
+        void stopCallAudio();
+        void setKeepScreenOn(false);
         setLocalStream(null);
         const errName = (err as Error)?.name || '';
         const errCode = (err as { code?: string })?.code || '';
@@ -1686,7 +1976,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 ? 'Call blocked by Firestore rules — make sure updated rules are deployed.'
                 : formatFirebaseError(err);
         showToast(friendly, 'gold');
-        // Keep CallOverlay open so user clearly sees what failed
         setCallSession((prev) => (prev ? { ...prev, error: friendly, status: 'ended' } : null));
       }
     },
@@ -1700,11 +1989,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     stopRingtoneRef.current?.();
     void hapticLight();
 
-    const ctrl = new ActiveCallController(callDoc.callId);
-    callCtrlRef.current = ctrl;
-
     setLocalStream(null);
     setRemoteStream(null);
+    setCallStats(null);
+    setCallMinimized(false);
+    setLastCallReaction(null);
     setCallSession({
       callId: callDoc.callId,
       chatId: callDoc.chatId,
@@ -1721,30 +2010,71 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       muted: false,
       cameraOff: callDoc.type === 'audio',
       frontCamera: true,
-      speakerOn: true,
+      mirrorFront: true,
+      speakerOn: callDoc.type === 'video',
+      holdBy: null,
       startedAt: Date.now(),
       error: null,
     });
 
     try {
+      const audioState = await startCallAudio(callDoc.type);
+      setAudioRoutes(audioState);
+      setCallSession((prev) =>
+        prev ? { ...prev, speakerOn: audioState.active === 'speaker' } : null
+      );
+
+      const iceServers = await buildIceServers();
+      const ctrl = new ActiveCallController(callDoc.callId, iceServers);
+      callCtrlRef.current = ctrl;
+
       const local = await ctrl.acquireMedia(callDoc.type);
       setLocalStream(local);
-      setCallSession((prev) => (prev ? { ...prev, status: 'connected', connectedAt: Date.now() } : null));
+      setCallSession((prev) =>
+        prev ? { ...prev, status: 'connected', connectedAt: Date.now() } : null
+      );
 
       await ctrl.acceptIncoming({
         callDoc,
         onRemoteTrack: (stream) => setRemoteStream(new MediaStream(stream.getTracks())),
-        onStatusChange: (status) => {
-          setCallSession((prev) => (prev ? { ...prev, status } : null));
+        onStatusChange: (status, holdBy) => {
+          setCallSession((prev) => {
+            if (!prev) return null;
+            const nextHold = holdBy !== undefined ? holdBy : prev.holdBy;
+            if (nextHold !== prev.holdBy && callCtrlRef.current) {
+              const held = Boolean(nextHold);
+              callCtrlRef.current.remoteStream.getAudioTracks().forEach((t) => {
+                t.enabled = !held;
+              });
+              if (!prev.muted) {
+                callCtrlRef.current.localStream?.getAudioTracks().forEach((t) => {
+                  t.enabled = !held;
+                });
+              }
+            }
+            return { ...prev, status, holdBy: nextHold };
+          });
           if (status === 'ended' || status === 'declined' || status === 'missed') {
             showToast('Call ended', 'slate');
+            void stopCallAudio();
+            void setKeepScreenOn(false);
             window.setTimeout(() => {
               setCallSession(null);
               setLocalStream(null);
               setRemoteStream(null);
+              setCallStats(null);
+              setCallMinimized(false);
               callCtrlRef.current = null;
             }, 400);
           }
+        },
+        onStats: (stats) => setCallStats(stats),
+        onReaction: (emoji) => {
+          const id = `${Date.now()}-${Math.random()}`;
+          setLastCallReaction({ id, emoji });
+          window.setTimeout(() => {
+            setLastCallReaction((prev) => (prev?.id === id ? null : prev));
+          }, 2200);
         },
         onConnectionFailed: (msg) => {
           showToast(msg, 'slate');
@@ -1752,8 +2082,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         },
       });
     } catch (err) {
-      ctrl.cleanup();
+      callCtrlRef.current?.cleanup();
       callCtrlRef.current = null;
+      void stopCallAudio();
+      void setKeepScreenOn(false);
       setLocalStream(null);
       const errName = (err as Error)?.name || '';
       const friendly =
@@ -1774,14 +2106,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [incomingCall]);
 
   const endCall = useCallback(async () => {
+    const cur = callSessionRef.current;
     stopRingbackRef.current?.();
     stopRingbackRef.current = null;
+    stopHoldChimeRef.current?.();
+    stopHoldChimeRef.current = null;
+    void stopCallAudio();
+    void setKeepScreenOn(false);
     const ctrl = callCtrlRef.current;
     callCtrlRef.current = null;
+    if (cur && cur.direction === 'outgoing' && (cur.status === 'calling' || cur.status === 'ringing')) {
+      void sendPushNotification({
+        targetUid: cur.peerId,
+        type: 'call_cancel',
+        title: 'Call canceled',
+        body: 'Caller hung up',
+        data: { callId: cur.callId },
+      });
+    }
     if (ctrl) await ctrl.hangUp('ended');
     setCallSession(null);
     setLocalStream(null);
     setRemoteStream(null);
+    setCallStats(null);
+    setCallMinimized(false);
+    setLastCallReaction(null);
     showToast('Call ended', 'slate');
   }, [showToast]);
 
@@ -1813,6 +2162,101 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showToast('Could not switch camera', 'slate');
     }
   }, [callSession, showToast]);
+
+  const toggleHold = useCallback(async () => {
+    if (!callSession || !currentUser || !callCtrlRef.current) return;
+    const nextHold = callSession.holdBy === currentUser.id ? null : currentUser.id;
+    await callCtrlRef.current.setHoldBy(nextHold);
+    setCallSession((prev) => (prev ? { ...prev, holdBy: nextHold } : null));
+    showToast(nextHold ? 'Call placed on hold' : 'Call resumed', 'slate');
+  }, [callSession, currentUser, showToast]);
+
+  const setAudioRoute = useCallback(async (route: AudioRoute) => {
+    const isVideo = callSessionRef.current?.type === 'video';
+    const next = await setCallAudioRoute(route, isVideo);
+    setAudioRoutes(next);
+    setCallSession((prev) => (prev ? { ...prev, speakerOn: next.active === 'speaker' } : null));
+  }, []);
+
+  const toggleMirrorFront = useCallback(() => {
+    setCallSession((prev) => (prev ? { ...prev, mirrorFront: !prev.mirrorFront } : null));
+  }, []);
+
+  const switchCallType = useCallback(
+    async (nextType: CallType) => {
+      const ctrl = callCtrlRef.current;
+      const cur = callSessionRef.current;
+      if (!ctrl || !cur || cur.type === nextType) return;
+      if (nextType === 'audio') {
+        ctrl.toggleCamera(true);
+        void setKeepScreenOn(false);
+        setCallSession((prev) => (prev ? { ...prev, type: 'audio', cameraOff: true } : null));
+        showToast('Switched to voice-only', 'slate');
+        return;
+      }
+      try {
+        if (!ctrl.localStream?.getVideoTracks().length) {
+          const camStream = await navigator.mediaDevices.getUserMedia({
+            video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
+          });
+          const track = camStream.getVideoTracks()[0];
+          if (track && ctrl.localStream) {
+            ctrl.localStream.addTrack(track);
+            const sender = ctrl.pc.getSenders().find((s) => s.track?.kind === 'video');
+            if (sender) await sender.replaceTrack(track);
+            else ctrl.pc.addTrack(track, ctrl.localStream);
+            setLocalStream(new MediaStream(ctrl.localStream.getTracks()));
+          }
+        } else {
+          ctrl.toggleCamera(false);
+        }
+        void setKeepScreenOn(true);
+        const audioState = await setCallAudioRoute('speaker', true);
+        setAudioRoutes(audioState);
+        setCallSession((prev) =>
+          prev ? { ...prev, type: 'video', cameraOff: false, speakerOn: true } : null
+        );
+        showToast('Camera turned on');
+      } catch {
+        showToast('Could not enable camera', 'gold');
+      }
+    },
+    [showToast]
+  );
+
+  const sendCallReaction = useCallback((emoji: string) => {
+    callCtrlRef.current?.sendReaction(emoji);
+    const id = `${Date.now()}-${Math.random()}`;
+    setLastCallReaction({ id, emoji });
+    window.setTimeout(() => {
+      setLastCallReaction((prev) => (prev?.id === id ? null : prev));
+    }, 2200);
+    void hapticLight();
+  }, []);
+
+  const enterPip = useCallback(async () => {
+    const ok = await enterAndroidPipMode();
+    if (!ok) setCallMinimized(true);
+  }, []);
+
+  const sendMessageToCallPeer = useCallback(() => {
+    const cur = callSessionRef.current;
+    if (!cur) return;
+    setCallSession(null);
+    setLocalStream(null);
+    setRemoteStream(null);
+    setCallStats(null);
+    setCallMinimized(false);
+    setOverlayView('none');
+    setActiveTabState('chats');
+    setActiveChatId(cur.chatId);
+  }, []);
+
+  const callAgain = useCallback(() => {
+    const info = lastCallPeerRef.current;
+    if (!info) return;
+    void startCall(info.peer, info.type, info.chatId);
+  }, [startCall]);
 
   // Profile & Settings
   const updateSettings = useCallback(
@@ -1934,8 +2378,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!db || !currentUser) return;
       const unique = Array.from(new Set(targetUids)).filter((u) => u && u !== currentUser.id);
       await Promise.all(
-        unique.map((toUid) =>
-          addDoc(collection(db!, 'users', toUid, 'notifications'), {
+        unique.map(async (toUid) => {
+          await addDoc(collection(db!, 'users', toUid, 'notifications'), {
             type,
             fromUid: currentUser.id,
             fromUsername: currentUser.username,
@@ -1945,8 +2389,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             text,
             read: false,
             createdAtMs: Date.now(),
-          }).catch(() => {})
-        )
+          }).catch(() => {});
+          void sendPushNotification({
+            targetUid: toUid,
+            type: 'social',
+            title: type === 'tag' ? 'Tagged in a post' : type === 'comment' ? 'New comment' : 'New mention',
+            body: text,
+            data: { userId: currentUser.id, ...(postId ? { postId } : {}) },
+          });
+        })
       );
     },
     [currentUser]
@@ -2399,6 +2850,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...(currentUser.photoUrl ? { fromPhotoUrl: currentUser.photoUrl } : {}),
           createdAt: Date.now(),
         });
+        void sendPushNotification({
+          targetUid: toUser.id,
+          type: 'social',
+          title: 'New Contact Request',
+          body: `${currentUser.name} (@${currentUser.username}) wants to connect`,
+          data: { userId: currentUser.id },
+        });
         showToast(`Request sent to @${toUser.username}`);
       } catch (err) {
         showToast(formatFirebaseError(err), 'slate');
@@ -2620,6 +3078,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             updatedAtMs: now,
           });
         }
+        const otherRecipients = (chat?.memberIds ?? chatId.split('_')).filter(
+          (id) => id && id !== currentUser.id
+        );
+        otherRecipients.forEach((targetUid) => {
+          void sendPushNotification({
+            targetUid,
+            type: 'message',
+            title: currentUser.name,
+            body: 'New message',
+            data: { chatId, senderId: currentUser.id },
+          });
+        });
         return true;
       } catch (err) {
         setDecryptedActiveMessages((prev) => ({
@@ -3308,7 +3778,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const createStory: AppContextValue['createStory'] = useCallback(
-    async ({ type, mediaUrl, aspectRatio, aspectMode, text, bgStyle, caption, visibility, allowedUids }) => {
+    async ({ type, mediaUrl, aspectRatio, aspectMode, text, textOverlay, bgStyle, caption, visibility, allowedUids }) => {
       if (!db || !currentUser) return;
       const now = Date.now();
       const expiresAt = now + 24 * 60 * 60 * 1000;
@@ -3326,6 +3796,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...(aspectRatio ? { aspectRatio } : {}),
           aspectMode: aspectMode ?? 'original',
           ...(text ? { text } : {}),
+          ...(textOverlay?.trim() ? { textOverlay: textOverlay.trim() } : {}),
           ...(bgStyle ? { bgStyle } : {}),
           ...(caption?.trim() ? { caption: caption.trim() } : {}),
           visibility,
@@ -3479,6 +3950,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         callSession,
         localStream,
         remoteStream,
+        callStats,
+        audioRoutes,
+        callMinimized,
+        setCallMinimized,
+        lastCallReaction,
         startCall,
         acceptCall,
         declineCall,
@@ -3486,6 +3962,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         toggleCallMute,
         toggleCallCamera,
         flipCallCamera,
+        toggleHold,
+        setAudioRoute,
+        toggleMirrorFront,
+        switchCallType,
+        sendCallReaction,
+        enterPip,
+        sendMessageToCallPeer,
+        callAgain,
         updateSettings,
         updateProfileDetails,
         blockUser,

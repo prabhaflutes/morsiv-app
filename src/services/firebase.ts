@@ -1,6 +1,12 @@
 import { initializeApp, type FirebaseApp } from 'firebase/app';
 import { getAuth, type Auth } from 'firebase/auth';
-import { getFirestore, initializeFirestore, type Firestore } from 'firebase/firestore';
+import {
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  type Firestore,
+} from 'firebase/firestore';
 
 const ENV_VARS = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY as string | undefined,
@@ -37,12 +43,21 @@ if (isFirebaseConfigured) {
   });
   authInstance = getAuth(app);
   try {
-    // Long polling keeps Firestore rock-solid inside Android WebViews and flaky mobile networks
+    // Keep experimentalForceLongPolling for Capacitor Android WebView + enable offline IndexedDB cache
     dbInstance = initializeFirestore(app, {
       experimentalForceLongPolling: true,
+      localCache: persistentLocalCache({
+        tabManager: persistentMultipleTabManager(),
+      }),
     });
   } catch {
-    dbInstance = getFirestore(app);
+    try {
+      dbInstance = initializeFirestore(app, {
+        experimentalForceLongPolling: true,
+      });
+    } catch {
+      dbInstance = getFirestore(app);
+    }
   }
 }
 

@@ -7,19 +7,26 @@ import {
   Library,
   Lock,
   MessageSquare,
-  Mic,
-  MicOff,
+  MoreVertical,
   Plus,
+  RefreshCw,
   Send,
+  Shield,
   Trash2,
+  UserCheck,
+  Users,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import type { FeedPost, SharedLibraryCard } from '../types';
+import type { FeedPost, SharedLibraryCard, Visibility } from '../types';
 import { SafeImage } from '../components/SafeImage';
+import { Avatar } from '../components/Avatar';
 import { CommentDrawer } from '../components/modals/CommentDrawer';
 import { CreatePostModal } from '../components/modals/CreatePostModal';
 import { SaveToLibraryModal } from '../components/modals/SaveToLibraryModal';
 import { ShareModal } from '../components/modals/ShareModal';
+import { SyncTargetSheet } from '../components/modals/SyncTargetSheet';
+import { AudienceModal } from '../components/modals/AudienceModal';
+import { hapticLight } from '../utils/haptics';
 
 const REACTIONS = ['❤️', '😂', '🔥', '😮', '👏'];
 
@@ -30,26 +37,41 @@ interface FloatingReaction {
   drift: number;
 }
 
+const VIS_META: Record<Visibility, { label: string; icon: React.FC<{ className?: string }>; cls: string }> = {
+  public: { label: 'Public', icon: Globe, cls: 'text-teal-200' },
+  friends: { label: 'Friends', icon: Users, cls: 'text-sky-200' },
+  specific: { label: 'Specific', icon: UserCheck, cls: 'text-violet-200' },
+  private: { label: 'Only Me', icon: Lock, cls: 'text-amber-300' },
+};
+
 export const FeedPage: React.FC = () => {
   const {
     state,
     settings,
     createFeedPost,
+    updatePostAudience,
     deleteFeedPost,
     toggleLike,
-    takeCoScrollControl,
-    toggleCoScrollVoice,
     setCoScrollIndex,
     sendQuickOverlayMessage,
+    openUserProfile,
+    triggerRefresh,
   } = useApp();
 
   const [commentPostId, setCommentPostId] = useState<string | null>(null);
   const [savePost, setSavePost] = useState<FeedPost | null>(null);
+  const [syncPost, setSyncPost] = useState<FeedPost | null>(null);
   const [shareCard, setShareCard] = useState<SharedLibraryCard | null>(null);
+  const [menuPost, setMenuPost] = useState<FeedPost | null>(null);
+  const [audiencePost, setAudiencePost] = useState<FeedPost | null>(null);
   const [showCreatePost, setShowCreatePost] = useState(false);
   const [quickMsg, setQuickMsg] = useState('');
   const [floating, setFloating] = useState<FloatingReaction[]>([]);
   const [revealedPrivateIds, setRevealedPrivateIds] = useState<Record<string, boolean>>({});
+  const [heartBurstPostId, setHeartBurstPostId] = useState<string | null>(null);
+  const lastTapRef = useRef<number>(0);
+  const pullStartRef = useRef<number | null>(null);
+  const [pulling, setPulling] = useState(false);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
 
   const posts = state.feedPosts;
@@ -57,10 +79,6 @@ export const FeedPage: React.FC = () => {
   const activePost = posts[activeIndex];
   const commentPost = posts.find((p) => p.id === commentPostId) ?? null;
   const myUid = state.currentUser?.id;
-
-  const participantUsers = state.coScroll.participantIds
-    .map((id) => (id === myUid ? state.currentUser : state.users.find((u) => u.id === id)))
-    .filter(Boolean);
 
   // Follow live driver scroll index automatically when another user drives
   useEffect(() => {
@@ -73,6 +91,7 @@ export const FeedPage: React.FC = () => {
   }, [state.coScroll.activeIndex, state.coScroll.driverIsMe, posts.length]);
 
   const triggerReaction = (emoji: string, index: number) => {
+    hapticLight();
     const id = `${Date.now()}-${Math.random()}`;
     const baseLeft = 14 + index * 18;
     const drift = (Math.random() - 0.5) * 44;
@@ -80,6 +99,19 @@ export const FeedPage: React.FC = () => {
     window.setTimeout(() => {
       setFloating((prev) => prev.filter((item) => item.id !== id));
     }, 1950);
+  };
+
+  const handleMediaTap = (post: FeedPost) => {
+    const now = Date.now();
+    if (now - lastTapRef.current < 280) {
+      hapticLight();
+      if (!post.likedByMe) {
+        void toggleLike(post.id);
+      }
+      setHeartBurstPostId(post.id);
+      window.setTimeout(() => setHeartBurstPostId(null), 650);
+    }
+    lastTapRef.current = now;
   };
 
   const scrollToPost = (idx: number) => {
@@ -100,6 +132,27 @@ export const FeedPage: React.FC = () => {
     }
   };
 
+  const handleTouchStart = (e: React.TouchEvent) => {
+    const el = scrollerRef.current;
+    if (el && el.scrollTop <= 2) {
+      pullStartRef.current = e.touches[0].clientY;
+    } else {
+      pullStartRef.current = null;
+    }
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    if (pullStartRef.current === null) return;
+    const delta = e.changedTouches[0].clientY - pullStartRef.current;
+    pullStartRef.current = null;
+    if (delta > 85) {
+      setPulling(true);
+      hapticLight();
+      triggerRefresh();
+      window.setTimeout(() => setPulling(false), 600);
+    }
+  };
+
   const handleQuickSend = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!quickMsg.trim()) return;
@@ -108,16 +161,45 @@ export const FeedPage: React.FC = () => {
   };
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-[#CBD5D9]">
-      {/* Empty state when no posts exist yet in Firestore */}
+    <div
+      className="relative h-full w-full overflow-hidden bg-[#CBD5D9] dark:bg-slate-950"
+      onTouchStart={handleTouchStart}
+      onTouchEnd={handleTouchEnd}
+    >
+      {/* Clean Minimal Top Header (NO Co-Scroll/Sync button in header!) */}
+      <div className="pointer-events-none safe-top absolute inset-x-0 top-0 z-20 flex items-center justify-between px-4 pt-2 pb-3 bg-gradient-to-b from-slate-900/50 to-transparent">
+        <span className="pointer-events-auto text-lg font-extrabold tracking-tight text-white drop-shadow">
+          Feed
+        </span>
+        <button
+          id="btn-create-post"
+          type="button"
+          onClick={() => setShowCreatePost(true)}
+          className="pointer-events-auto inline-flex h-9 items-center gap-1 rounded-full bg-[#0EA5A4] px-3.5 text-xs font-extrabold text-white shadow-md transition active:scale-95"
+          aria-label="Create new post or reel"
+        >
+          <Plus className="h-4 w-4" />
+          Post
+        </button>
+      </div>
+
+      {pulling && (
+        <div className="pointer-events-none absolute top-16 left-1/2 z-30 -translate-x-1/2 rounded-full bg-white/95 px-3 py-1 text-[11px] font-bold text-[#0EA5A4] shadow-md">
+          Refreshing feed...
+        </div>
+      )}
+
+      {/* Empty state */}
       {posts.length === 0 ? (
-        <div className="flex h-full w-full flex-col items-center justify-center bg-gradient-to-b from-[#FBF8F3] via-white to-[#F4F5F7] px-8 text-center">
-          <div className="flex h-16 w-16 items-center justify-center rounded-3xl bg-[#E6F6F6] text-[#0EA5A4]">
+        <div className="flex h-full w-full flex-col items-center justify-center bg-gradient-to-b from-[#FBF8F3] via-white to-[#F4F5F7] px-8 text-center dark:from-slate-900 dark:via-slate-950 dark:to-slate-900">
+          <div className="flex h-16 w-16 items-center justify-center rounded-3xl bg-[#E6F6F6] text-[#0EA5A4] dark:bg-teal-950">
             <Plus className="h-8 w-8" />
           </div>
-          <h2 className="mt-5 text-lg font-extrabold text-[#1F2937]">Your live feed is empty</h2>
-          <p className="mt-1.5 max-w-[260px] text-xs leading-relaxed text-slate-500">
-            Publish a public or private photo/reel to start co-scrolling live with friends.
+          <h2 className="mt-5 text-lg font-extrabold text-[#1F2937] dark:text-white">
+            Your feed is ready
+          </h2>
+          <p className="mt-1.5 max-w-[260px] text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+            Share a photo, reel, or story with Public, Friends, or Specific People — then tap Sync on any post to watch together.
           </p>
           <button
             id="btn-empty-create-post"
@@ -141,11 +223,14 @@ export const FeedPage: React.FC = () => {
               settings.library.privatePostShield &&
               post.visibility === 'private' &&
               !revealedPrivateIds[post.id];
+            const vis = VIS_META[post.visibility] ?? VIS_META.public;
+            const VisIcon = vis.icon;
 
             return (
               <section
                 key={post.id}
-                className="relative h-full w-full snap-start snap-always overflow-hidden bg-slate-800"
+                onClick={() => !isLocked && handleMediaTap(post)}
+                className="relative h-full w-full snap-start snap-always overflow-hidden bg-slate-900"
               >
                 {isLocked ? (
                   <div className="flex h-full w-full flex-col items-center justify-center bg-gradient-to-br from-[#FBF8F3] via-[#EEF3F4] to-[#E3ECEC] px-8 text-center">
@@ -156,25 +241,28 @@ export const FeedPage: React.FC = () => {
                       Private post hidden during Co-Scroll
                     </h2>
                     <p className="mt-2 max-w-[270px] text-xs leading-relaxed text-slate-600">
-                      @{post.authorUsername}&apos;s private post is automatically masked so only
-                      public posts stream during live Co-Scroll.
+                      @{post.authorUsername}&apos;s private post is shielded while syncing with others.
                     </p>
                     <div className="mt-5 flex items-center gap-2">
                       {activeIndex < posts.length - 1 && (
                         <button
                           type="button"
-                          onClick={() => scrollToPost(activeIndex + 1)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            scrollToPost(activeIndex + 1);
+                          }}
                           className="rounded-full bg-[#0EA5A4] px-5 py-2.5 text-xs font-bold text-white shadow-sm"
                         >
-                          Skip to Next Post
+                          Skip to Next
                         </button>
                       )}
                       {post.authorId === myUid && (
                         <button
                           type="button"
-                          onClick={() =>
-                            setRevealedPrivateIds((prev) => ({ ...prev, [post.id]: true }))
-                          }
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setRevealedPrivateIds((prev) => ({ ...prev, [post.id]: true }));
+                          }}
                           className="rounded-full bg-white px-4 py-2.5 text-xs font-bold text-slate-700 shadow-sm"
                         >
                           Solo Peek
@@ -202,25 +290,50 @@ export const FeedPage: React.FC = () => {
                         fallbackLabel={post.caption}
                       />
                     )}
-                    <div className="pointer-events-none absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-slate-900/45 to-transparent" />
-                    <div className="pointer-events-none absolute inset-x-0 bottom-0 h-72 bg-gradient-to-t from-slate-900/65 via-slate-900/20 to-transparent" />
+
+                    {/* Double-tap heart burst */}
+                    {heartBurstPostId === post.id && (
+                      <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
+                        <Heart className="h-24 w-24 animate-ping fill-rose-500 text-rose-500 drop-shadow-2xl" />
+                      </div>
+                    )}
+
+                    <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-slate-900/45 to-transparent" />
+                    <div className="pointer-events-none absolute inset-x-0 bottom-0 h-72 bg-gradient-to-t from-slate-900/70 via-slate-900/20 to-transparent" />
                   </>
                 )}
 
                 {!isLocked && (
-                  <div className="absolute bottom-[198px] left-3.5 max-w-[70%] rounded-2xl bg-[#1F2937]/72 px-3.5 py-2.5 text-white shadow-lg backdrop-blur-md">
-                    <div className="flex items-center gap-1.5 text-[13px]">
-                      <span className="font-extrabold">@{post.authorUsername}</span>
-                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-white/85">
-                        {post.visibility === 'public' ? (
-                          <Globe className="h-3 w-3" />
-                        ) : (
-                          <Lock className="h-3 w-3 text-amber-300" />
-                        )}
-                        {post.visibility === 'public' ? 'Public' : 'Private'}
-                      </span>
-                    </div>
-                    <p className="mt-0.5 text-[13px] leading-snug text-white/95">{post.caption}</p>
+                  <div className="absolute bottom-[198px] left-3.5 max-w-[68%] rounded-2xl bg-[#1F2937]/72 px-3.5 py-2.5 text-white shadow-lg backdrop-blur-md">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openUserProfile(post.authorId);
+                      }}
+                      className="flex items-center gap-2 text-left"
+                    >
+                      <Avatar
+                        initial={post.authorInitial}
+                        bg={post.avatarBg}
+                        ink={post.avatarInk}
+                        photoUrl={post.authorPhotoUrl}
+                        size="sm"
+                      />
+                      <div className="min-w-0">
+                        <span className="block truncate text-[13px] font-extrabold leading-tight">
+                          @{post.authorUsername}
+                        </span>
+                        <span className={`inline-flex items-center gap-1 text-[10px] font-semibold ${vis.cls}`}>
+                          <VisIcon className="h-2.5 w-2.5" />
+                          {vis.label}
+                          {post.mediaType === 'reel' && ' • Reel'}
+                        </span>
+                      </div>
+                    </button>
+                    <p className="mt-1.5 text-[12.5px] leading-snug text-white/95">
+                      {post.caption}
+                    </p>
                   </div>
                 )}
               </section>
@@ -229,101 +342,13 @@ export const FeedPage: React.FC = () => {
         </div>
       )}
 
-      {/* Top Floating Sync Bar */}
-      <div className="pointer-events-none safe-top absolute inset-x-0 top-3 z-20 px-3">
-        <div className="pointer-events-auto flex items-center justify-between gap-2 rounded-full bg-[#3A434D]/82 px-2.5 py-2 text-white shadow-xl backdrop-blur-md">
-          <div className="flex min-w-0 flex-1 items-center gap-2">
-            <div className="flex shrink-0 -space-x-2">
-              {participantUsers.length > 0 ? (
-                participantUsers.slice(0, 3).map((u) =>
-                  u ? (
-                    <div
-                      key={u.id}
-                      className="flex h-8 w-8 items-center justify-center rounded-full border-2 border-[#3A434D] text-[11px] font-bold"
-                      style={{ backgroundColor: u.avatarBg, color: u.avatarInk }}
-                    >
-                      {u.initial}
-                    </div>
-                  ) : null
-                )
-              ) : (
-                state.currentUser && (
-                  <div
-                    className="flex h-8 w-8 items-center justify-center rounded-full border-2 border-[#3A434D] text-[11px] font-bold"
-                    style={{
-                      backgroundColor: state.currentUser.avatarBg,
-                      color: state.currentUser.avatarInk,
-                    }}
-                  >
-                    {state.currentUser.initial}
-                  </div>
-                )
-              )}
-            </div>
-            <div className="min-w-0 leading-tight">
-              <div className="flex items-center gap-1.5">
-                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400 animate-live-dot" />
-                <span className="truncate text-[11px] font-bold text-emerald-300">Live Sync</span>
-              </div>
-              <p className="truncate text-[11px] font-medium text-white/90">
-                {state.coScroll.driverName} •{' '}
-                {activePost?.visibility === 'private' ? 'Private' : 'Public'}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-1">
-            <button
-              id="btn-create-post"
-              type="button"
-              onClick={() => setShowCreatePost(true)}
-              className="inline-flex h-8 items-center gap-1 rounded-full bg-[#0EA5A4] px-2.5 text-[11px] font-extrabold text-white transition active:scale-95"
-              aria-label="New post"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Post
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void takeCoScrollControl()}
-              className={`rounded-full px-2.5 py-2 text-[10.5px] font-extrabold whitespace-nowrap transition active:scale-95 ${
-                state.coScroll.driverIsMe
-                  ? 'bg-emerald-400 text-[#0B3B21]'
-                  : 'bg-white text-[#1F2937]'
-              }`}
-            >
-              {state.coScroll.driverIsMe ? 'Driving' : 'Take Control'}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void toggleCoScrollVoice()}
-              className={`flex h-8 w-8 items-center justify-center rounded-full transition active:scale-95 ${
-                state.coScroll.voiceOn
-                  ? 'bg-[#6EE79D] text-[#0B3B21]'
-                  : 'bg-slate-600/90 text-white'
-              }`}
-              aria-label="Toggle voice"
-              title={state.coScroll.voiceOn ? 'Voice On' : 'Muted'}
-            >
-              {state.coScroll.voiceOn ? (
-                <Mic className="h-3.5 w-3.5" />
-              ) : (
-                <MicOff className="h-3.5 w-3.5" />
-              )}
-            </button>
-          </div>
-        </div>
-      </div>
-
       {/* Live Quick Messages Overlay */}
       {state.coScroll.liveMessages.length > 0 && (
-        <div className="pointer-events-none absolute bottom-[268px] left-3.5 z-20 flex max-w-[68%] flex-col gap-1.5">
+        <div className="pointer-events-none absolute bottom-[276px] left-3.5 z-20 flex max-w-[66%] flex-col gap-1.5">
           {state.coScroll.liveMessages.map((lm) => (
             <div
               key={lm.id}
-              className="inline-flex w-fit items-center gap-1.5 rounded-2xl bg-[#1F2937]/75 px-3 py-1.5 text-xs text-white shadow-md backdrop-blur-md animate-slide-up"
+              className="inline-flex w-fit items-center gap-1.5 rounded-2xl bg-[#1F2937]/78 px-3 py-1.5 text-xs text-white shadow-md backdrop-blur-md animate-slide-up"
             >
               <span className="font-bold text-[#6EE79D]">{lm.sender}:</span>
               <span>{lm.text}</span>
@@ -356,20 +381,23 @@ export const FeedPage: React.FC = () => {
         </div>
       )}
 
-      {/* Right-side Action Stack */}
+      {/* Right-side Action Stack (includes dedicated IN-POST / IN-REEL Sync button + ⋮ menu) */}
       {activePost && (
-        <div className="absolute right-3 bottom-[198px] z-20 flex flex-col gap-2.5">
+        <div className="absolute right-3 bottom-[198px] z-20 flex flex-col gap-2">
           <button
             type="button"
-            onClick={() => void toggleLike(activePost.id)}
-            className="flex h-[56px] w-[56px] flex-col items-center justify-center gap-0.5 rounded-2xl bg-[#3A434D]/82 text-white shadow-lg backdrop-blur-md transition active:scale-95"
+            onClick={() => {
+              hapticLight();
+              void toggleLike(activePost.id);
+            }}
+            className="flex h-[52px] w-[56px] flex-col items-center justify-center gap-0.5 rounded-2xl bg-[#3A434D]/82 text-white shadow-lg backdrop-blur-md transition active:scale-95"
           >
             <Heart
               className={`h-5 w-5 transition ${
                 activePost.likedByMe ? 'fill-rose-500 text-rose-500 scale-110' : ''
               }`}
             />
-            <span className="text-[10.5px] font-bold">
+            <span className="text-[10px] font-bold">
               {activePost.likes > 0 ? activePost.likes : 'Like'}
             </span>
           </button>
@@ -377,21 +405,35 @@ export const FeedPage: React.FC = () => {
           <button
             type="button"
             onClick={() => setCommentPostId(activePost.id)}
-            className="flex h-[56px] w-[56px] flex-col items-center justify-center gap-0.5 rounded-2xl bg-[#3A434D]/82 text-white shadow-lg backdrop-blur-md transition active:scale-95"
+            className="flex h-[52px] w-[56px] flex-col items-center justify-center gap-0.5 rounded-2xl bg-[#3A434D]/82 text-white shadow-lg backdrop-blur-md transition active:scale-95"
           >
             <MessageSquare className="h-5 w-5" />
             <span className="text-[10px] font-bold">
-              {activePost.comments.length > 0 ? `(${activePost.comments.length})` : 'Comment'}
+              {activePost.comments.length > 0 ? activePost.comments.length : 'Reply'}
             </span>
+          </button>
+
+          {/* Dedicated IN-POST / IN-REEL SYNC BUTTON */}
+          <button
+            type="button"
+            onClick={() => {
+              hapticLight();
+              setSyncPost(activePost);
+            }}
+            className="flex h-[54px] w-[56px] flex-col items-center justify-center gap-0.5 rounded-2xl border border-[#0EA5A4]/70 bg-[#0EA5A4]/90 text-white shadow-lg backdrop-blur-md transition active:scale-95"
+            aria-label="Sync and watch together"
+          >
+            <RefreshCw className="h-4.5 w-4.5" />
+            <span className="text-[10px] font-extrabold">Sync</span>
           </button>
 
           <button
             type="button"
             onClick={() => setSavePost(activePost)}
-            className="flex h-[56px] w-[56px] flex-col items-center justify-center gap-0.5 rounded-2xl bg-[#3A434D]/82 text-white shadow-lg backdrop-blur-md transition active:scale-95"
+            className="flex h-[52px] w-[56px] flex-col items-center justify-center gap-0.5 rounded-2xl bg-[#3A434D]/82 text-white shadow-lg backdrop-blur-md transition active:scale-95"
           >
             <Library className="h-5 w-5" />
-            <span className="text-[10px] font-bold">+ Library</span>
+            <span className="text-[9.5px] font-bold">Save</span>
           </button>
 
           <button
@@ -407,23 +449,20 @@ export const FeedPage: React.FC = () => {
                 ownerLabel: `@${activePost.authorUsername}`,
               })
             }
-            className="flex h-[56px] w-[56px] flex-col items-center justify-center gap-0.5 rounded-2xl bg-[#3A434D]/82 text-white shadow-lg backdrop-blur-md transition active:scale-95"
+            className="flex h-[50px] w-[56px] flex-col items-center justify-center gap-0.5 rounded-2xl bg-[#3A434D]/82 text-white shadow-lg backdrop-blur-md transition active:scale-95"
           >
-            <Send className="h-5 w-5" />
-            <span className="text-[10.5px] font-bold">Share</span>
+            <Send className="h-4.5 w-4.5" />
+            <span className="text-[9.5px] font-bold">Share</span>
           </button>
 
-          {activePost.authorId === myUid && (
-            <button
-              type="button"
-              onClick={() => void deleteFeedPost(activePost.id)}
-              className="flex h-10 w-[56px] items-center justify-center rounded-2xl bg-rose-600/80 text-white shadow-lg backdrop-blur-md"
-              aria-label="Delete post"
-              title="Delete my post"
-            >
-              <Trash2 className="h-4 w-4" />
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => setMenuPost(activePost)}
+            className="flex h-9 w-[56px] items-center justify-center rounded-2xl bg-[#3A434D]/82 text-white shadow-lg backdrop-blur-md"
+            aria-label="More post options"
+          >
+            <MoreVertical className="h-4 w-4" />
+          </button>
         </div>
       )}
 
@@ -486,10 +525,86 @@ export const FeedPage: React.FC = () => {
         </div>
       )}
 
+      {/* 3-Dot Action Sheet */}
+      {menuPost && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/45 backdrop-blur-xs animate-fade-in"
+          onClick={() => setMenuPost(null)}
+        >
+          <div
+            className="safe-bottom w-full max-w-md space-y-1.5 rounded-t-3xl bg-white p-4 shadow-2xl animate-slide-up dark:bg-slate-900"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                const target = menuPost;
+                setMenuPost(null);
+                setSyncPost(target);
+              }}
+              className="flex w-full items-center gap-3 rounded-2xl bg-[#E6F6F6] px-4 py-3 text-left text-sm font-bold text-[#0EA5A4] dark:bg-teal-950/60"
+            >
+              <RefreshCw className="h-4.5 w-4.5" />
+              Sync / Watch Together
+            </button>
+
+            {menuPost.authorId === myUid && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = menuPost;
+                    setMenuPost(null);
+                    setAudiencePost(target);
+                  }}
+                  className="flex w-full items-center gap-3 rounded-2xl bg-[#F4F5F7] px-4 py-3 text-left text-sm font-bold text-[#1F2937] dark:bg-slate-800 dark:text-white"
+                >
+                  <Shield className="h-4.5 w-4.5 text-[#0EA5A4]" />
+                  Edit Audience
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = menuPost.id;
+                    setMenuPost(null);
+                    void deleteFeedPost(id);
+                  }}
+                  className="flex w-full items-center gap-3 rounded-2xl bg-rose-50 px-4 py-3 text-left text-sm font-bold text-rose-600 dark:bg-rose-950/50 dark:text-rose-300"
+                >
+                  <Trash2 className="h-4.5 w-4.5" />
+                  Delete Post
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setMenuPost(null)}
+              className="w-full rounded-2xl py-2.5 text-center text-xs font-bold text-slate-500"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
       <CreatePostModal
         open={showCreatePost}
         onClose={() => setShowCreatePost(false)}
         onPublish={createFeedPost}
+      />
+      <SyncTargetSheet post={syncPost} onClose={() => setSyncPost(null)} />
+      <AudienceModal
+        open={Boolean(audiencePost)}
+        onClose={() => setAudiencePost(null)}
+        initialVisibility={audiencePost?.visibility ?? 'public'}
+        initialAllowedUids={audiencePost?.allowedUids ?? []}
+        title="Edit Post Audience"
+        onSave={async (nextVis, nextAllowed) => {
+          if (audiencePost) {
+            await updatePostAudience(audiencePost.id, nextVis, nextAllowed);
+          }
+        }}
       />
       <CommentDrawer post={commentPost} onClose={() => setCommentPostId(null)} />
       <SaveToLibraryModal post={savePost} onClose={() => setSavePost(null)} />

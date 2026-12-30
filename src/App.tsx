@@ -2,12 +2,14 @@ import React, { useEffect } from 'react';
 import { App as CapApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { StatusBar, Style } from '@capacitor/status-bar';
-import { Loader2 } from 'lucide-react';
+import { Loader2, RefreshCw } from 'lucide-react';
 import { APP_NAME } from './config/brand';
 import { AppProvider, useApp } from './context/AppContext';
 import { isFirebaseConfigured } from './services/firebase';
 import { BottomNav } from './components/BottomNav';
 import { CallOverlay } from './components/modals/CallOverlay';
+import { QrScannerModal } from './components/modals/QrScannerModal';
+import { E2eeBackupModal } from './components/modals/E2eeBackupModal';
 import { AuthPage } from './pages/AuthPage';
 import { ChatsPage } from './pages/ChatsPage';
 import { ChatRoom } from './pages/ChatRoom';
@@ -18,12 +20,15 @@ import { OnboardingPage } from './pages/OnboardingPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { SearchPage } from './pages/SearchPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { UserProfilePage } from './pages/UserProfilePage';
 import { VerifyEmailPage } from './pages/VerifyEmailPage';
 
 const AppShell: React.FC = () => {
   const {
     state,
     authReady,
+    isSyncing,
+    hasCachedSession,
     firebaseUser,
     needsEmailVerification,
     needsOnboarding,
@@ -37,7 +42,13 @@ const AppShell: React.FC = () => {
     setOverlayView,
     activeChatId,
     setActiveChatId,
+    qrScannerOpen,
+    setQrScannerOpen,
+    e2eeBackupModalOpen,
+    closeE2eeBackupModal,
+    incomingCall,
     callSession,
+    declineCall,
     endCall,
     sharedPreview,
     clearSharedPreview,
@@ -62,8 +73,20 @@ const AppShell: React.FC = () => {
     if (!Capacitor.isNativePlatform()) return;
     let handle: { remove: () => Promise<void> } | null = null;
     void CapApp.addListener('backButton', ({ canGoBack }) => {
-      if (callSession?.active) {
-        endCall();
+      if (qrScannerOpen) {
+        setQrScannerOpen(false);
+        return;
+      }
+      if (callSession) {
+        void endCall();
+        return;
+      }
+      if (incomingCall) {
+        void declineCall();
+        return;
+      }
+      if (e2eeBackupModalOpen) {
+        closeE2eeBackupModal();
         return;
       }
       if (sharedPreview) {
@@ -78,7 +101,7 @@ const AppShell: React.FC = () => {
         setOverlayView('profile');
         return;
       }
-      if (overlayView === 'profile') {
+      if (overlayView === 'profile' || overlayView === 'userProfile') {
         setOverlayView('none');
         return;
       }
@@ -102,8 +125,14 @@ const AppShell: React.FC = () => {
       void handle?.remove();
     };
   }, [
+    qrScannerOpen,
+    setQrScannerOpen,
     callSession,
+    incomingCall,
+    declineCall,
     endCall,
+    e2eeBackupModalOpen,
+    closeE2eeBackupModal,
     sharedPreview,
     clearSharedPreview,
     overlayView,
@@ -114,7 +143,8 @@ const AppShell: React.FC = () => {
     setActiveTab,
   ]);
 
-  if (!authReady) {
+  // Frame-0 Instant Boot: ONLY show loading spinner if there is NO cached session at all
+  if (!authReady && !hasCachedSession) {
     return (
       <div className="safe-top safe-bottom flex min-h-[100dvh] w-full flex-col items-center justify-center bg-[#FBF8F3] text-[#1F2937] dark:bg-slate-950 dark:text-white">
         <Loader2 className="h-8 w-8 animate-spin text-[#0EA5A4]" />
@@ -122,6 +152,8 @@ const AppShell: React.FC = () => {
       </div>
     );
   }
+
+  const showCachedMainApp = Boolean(state.currentUser && (hasCachedSession || firebaseUser));
 
   return (
     <div className="flex min-h-[100dvh] w-full justify-center bg-[#E8ECEE] dark:bg-slate-950 sm:py-3">
@@ -132,16 +164,26 @@ const AppShell: React.FC = () => {
             : 'min-h-[100dvh] sm:min-h-[calc(100dvh-24px)]'
         }`}
       >
-        {!isFirebaseConfigured || !firebaseUser ? (
+        {/* Subtle non-blocking top pill while silently syncing in background */}
+        {isSyncing && state.currentUser && (
+          <div className="pointer-events-none safe-top fixed inset-x-0 top-1.5 z-[55] mx-auto flex max-w-md justify-center">
+            <span className="inline-flex items-center gap-1 rounded-full bg-slate-900/75 px-2.5 py-0.5 text-[10px] font-bold text-white shadow-sm backdrop-blur-md">
+              <RefreshCw className="h-2.5 w-2.5 animate-spin text-[#0EA5A4]" />
+              Updating...
+            </span>
+          </div>
+        )}
+
+        {!showCachedMainApp && (!isFirebaseConfigured || (authReady && !firebaseUser)) ? (
           <AuthPage />
-        ) : needsEmailVerification ? (
+        ) : authReady && needsEmailVerification && firebaseUser ? (
           <VerifyEmailPage
             email={firebaseUser.email ?? ''}
             onVerified={refreshAuthVerification}
             onSignOut={signOut}
             onToast={showToast}
           />
-        ) : needsOnboarding || !state.currentUser ? (
+        ) : authReady && (needsOnboarding || !state.currentUser) && firebaseUser ? (
           <OnboardingPage
             uid={firebaseUser.uid}
             suggestedName={firebaseUser.displayName ?? ''}
@@ -165,6 +207,7 @@ const AppShell: React.FC = () => {
 
             {activeChatId && <ChatRoom />}
             {overlayView === 'profile' && <ProfilePage />}
+            {overlayView === 'userProfile' && <UserProfilePage />}
             {overlayView === 'editProfile' && <EditProfilePage />}
             {overlayView === 'settings' && <SettingsPage />}
 
@@ -177,15 +220,17 @@ const AppShell: React.FC = () => {
             )}
 
             <CallOverlay />
+            <QrScannerModal open={qrScannerOpen} onClose={() => setQrScannerOpen(false)} />
+            <E2eeBackupModal />
           </>
         )}
 
-        {/* Subtle Floating Toast positioned cleanly below Feed top Sync Bar */}
+        {/* Subtle Floating Toast */}
         {toast && (
           <div
             className={`pointer-events-none safe-top fixed right-0 left-0 z-[60] mx-auto flex max-w-md justify-center px-4 animate-slide-up ${
               activeTab === 'feed' && state.currentUser && overlayView === 'none'
-                ? 'top-[80px]'
+                ? 'top-[58px]'
                 : 'top-5'
             }`}
           >
@@ -194,8 +239,8 @@ const AppShell: React.FC = () => {
                 toast.tone === 'gold'
                   ? 'bg-[#B4821E]/95'
                   : toast.tone === 'slate'
-                  ? 'bg-[#334155]/95'
-                  : 'bg-[#0EA5A4]/95'
+                    ? 'bg-[#334155]/95'
+                    : 'bg-[#0EA5A4]/95'
               }`}
             >
               {toast.message}

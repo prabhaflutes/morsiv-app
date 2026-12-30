@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Copy, LogOut, Settings, Sparkles, X } from 'lucide-react';
+import { Check, Copy, LogOut, QrCode, ScanLine, Settings, Sparkles, X } from 'lucide-react';
 import { APP_NAME, APP_TAGLINE, buildShareLink } from '../../config/brand';
 import { useApp } from '../../context/AppContext';
 import { Avatar } from '../Avatar';
@@ -11,14 +11,15 @@ interface IdCardModalProps {
 }
 
 export const IdCardModal: React.FC<IdCardModalProps> = ({ open, onClose }) => {
-  const { state, showToast, signOut, setOverlayView } = useApp();
+  const { state, showToast, signOut, setOverlayView, setQrScannerOpen } = useApp();
   const [copied, setCopied] = useState(false);
   const user = state.currentUser;
 
   if (!open || !user) return null;
 
   const idText = `@${user.username} • #${user.numericId}`;
-  const shareUrl = buildShareLink(`/u/${user.username}-${user.numericId}`);
+  const qrPayload = `morsiv://user/${user.id}?u=${encodeURIComponent(user.username)}&id=${user.numericId}`;
+  const shareUrl = buildShareLink(`/?share=user:${user.id}`);
 
   const handleCopy = async () => {
     try {
@@ -29,6 +30,11 @@ export const IdCardModal: React.FC<IdCardModalProps> = ({ open, onClose }) => {
     setCopied(true);
     showToast(`Copied ${idText}`);
     window.setTimeout(() => setCopied(false), 1800);
+  };
+
+  const handleOpenScanner = () => {
+    onClose();
+    setQrScannerOpen(true);
   };
 
   const handleSignOut = async () => {
@@ -45,7 +51,7 @@ export const IdCardModal: React.FC<IdCardModalProps> = ({ open, onClose }) => {
         className="w-full max-w-[360px] rounded-3xl bg-white p-6 shadow-2xl animate-slide-up dark:bg-slate-900"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="mb-4 flex items-center justify-between">
+        <div className="mb-3 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <span className="inline-flex h-7 w-7 items-center justify-center rounded-xl bg-[#E6F6F6] text-[#0EA5A4] dark:bg-teal-950">
               <Sparkles className="h-4 w-4" />
@@ -64,7 +70,26 @@ export const IdCardModal: React.FC<IdCardModalProps> = ({ open, onClose }) => {
           </button>
         </div>
 
-        <div className="flex flex-col items-center rounded-2xl border border-slate-100 bg-[#FBF8F3] px-5 py-6 text-center dark:border-slate-800 dark:bg-slate-800/70">
+        {/* My QR | Scan QR toggle */}
+        <div className="mb-4 grid grid-cols-2 gap-1 rounded-full bg-[#F4F5F7] p-1 text-xs font-bold dark:bg-slate-800">
+          <button
+            type="button"
+            className="inline-flex items-center justify-center gap-1.5 rounded-full bg-white py-2 text-[#0EA5A4] shadow-2xs dark:bg-slate-900"
+          >
+            <QrCode className="h-3.5 w-3.5" />
+            My QR
+          </button>
+          <button
+            type="button"
+            onClick={handleOpenScanner}
+            className="inline-flex items-center justify-center gap-1.5 rounded-full py-2 text-slate-600 transition hover:text-[#1F2937] dark:text-slate-300 dark:hover:text-white"
+          >
+            <ScanLine className="h-3.5 w-3.5" />
+            Scan QR
+          </button>
+        </div>
+
+        <div className="flex flex-col items-center rounded-2xl border border-slate-100 bg-[#FBF8F3] px-5 py-5 text-center dark:border-slate-800 dark:bg-slate-800/70">
           <Avatar
             initial={user.initial}
             bg={user.avatarBg}
@@ -78,14 +103,14 @@ export const IdCardModal: React.FC<IdCardModalProps> = ({ open, onClose }) => {
           </h3>
           <p className="mt-0.5 text-sm font-semibold text-[#0EA5A4]">{idText}</p>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Share your @username or #ID to connect
+            Scan to open profile or share your @username
           </p>
 
-          <div className="my-5">
-            <QRVisual seed={`${user.username}:${user.numericId}`} size={136} />
+          <div className="my-4">
+            <QRVisual seed={qrPayload} size={156} />
           </div>
 
-          <p className="text-[11px] font-medium text-slate-400">{shareUrl}</p>
+          <p className="max-w-full truncate text-[10.5px] font-medium text-slate-400">{shareUrl}</p>
         </div>
 
         <div className="mt-4 flex gap-2">

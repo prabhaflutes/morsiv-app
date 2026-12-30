@@ -1,21 +1,54 @@
 export type MediaType = 'reel' | 'post' | 'story';
-export type Visibility = 'public' | 'private';
-export type SyncDuration = '24 Hours' | '7 Days' | 'Always';
+export type Visibility = 'public' | 'friends' | 'specific' | 'private';
+export type SyncDuration = '24 Hours' | '7 Days' | 'Always' | 'Live Co-Scroll';
 export type SyncPermission = 'View Only' | 'Co-Edit';
 export type OpenLibraryMode = 'approval_required' | 'open_for_all';
 export type NavTab = 'chats' | 'feed' | 'library' | 'search';
 export type LibraryViewMode = 'simple' | 'room';
 export type LibraryScope = 'mine' | 'synced' | 'open';
 export type ChatFolder = 'All' | 'Friends' | 'Groups' | 'Calls' | 'Requests';
-export type AppViewOverlay = 'none' | 'profile' | 'editProfile' | 'settings';
+export type AppViewOverlay = 'none' | 'profile' | 'editProfile' | 'settings' | 'userProfile';
 export type WhoCanFindMe = 'everyone' | 'friends' | 'id_only';
 export type RequestPermission = 'everyone' | 'nobody';
 export type CoScrollInvitePermission = 'everyone' | 'friends' | 'nobody';
 export type ThemePreference = 'light' | 'dark' | 'system';
 export type TextSizePreference = 'small' | 'default' | 'large';
 
+export type RoomTheme = 'warm-wood' | 'daylight-minimal' | 'cozy-slate' | 'botanical-cream';
+export type ShelfWall = 'back' | 'left' | 'right' | 'center';
+export type WoodStyle = 'oak' | 'walnut' | 'white-matte' | 'teal-accent';
+export type FloorMaterial = 'oak-plank' | 'light-stone' | 'warm-terrazzo' | 'slate-tile';
+
+export interface UserE2eePublic {
+  publicKeyJwk: JsonWebKey;
+  keyFingerprint: string;
+  keyVersion: number;
+  updatedAt: number;
+}
+
+export interface E2eeBackupVaultDoc {
+  wrappedPrivateKey: string;
+  salt: string;
+  iv: string;
+  publicKeyJwk: JsonWebKey;
+  keyFingerprint: string;
+  keyVersion: number;
+  updatedAt: number;
+}
+
+export interface EncryptedPayload {
+  v: 1;
+  ciphertext: string;
+  iv: string;
+  senderId: string;
+  senderKeyFp: string;
+  recipientKeyFp: string;
+  createdAt: number;
+}
+
 export interface UserSettings {
   privacy: {
+    isPrivateProfile: boolean; // default false = Public
     whoCanFindMe: WhoCanFindMe;
     friendRequests: RequestPermission;
     coScrollInvites: CoScrollInvitePermission;
@@ -26,7 +59,7 @@ export interface UserSettings {
   };
   library: {
     defaultView: LibraryViewMode;
-    defaultSyncDuration: SyncDuration;
+    defaultSyncDuration: '24 Hours' | '7 Days' | 'Always';
     privatePostShield: boolean; // default ON
   };
   notifications: {
@@ -47,6 +80,7 @@ export interface UserSettings {
 
 export const DEFAULT_USER_SETTINGS: UserSettings = {
   privacy: {
+    isPrivateProfile: false,
     whoCanFindMe: 'everyone',
     friendRequests: 'everyone',
     coScrollInvites: 'friends',
@@ -56,7 +90,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
     defaultPostVisibility: 'public',
   },
   library: {
-    defaultView: 'simple',
+    defaultView: 'room',
     defaultSyncDuration: '7 Days',
     privatePostShield: true,
   },
@@ -78,7 +112,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
 
 /**
  * Public user profile stored in `users/{uid}`.
- * CRITICAL PRIVACY RULE: Never store email or phoneNumber here.
+ * CRITICAL PRIVACY RULE: Never store email, phoneNumber, or E2EE private keys here.
  */
 export interface UserProfile {
   id: string; // Firebase Auth uid
@@ -93,10 +127,12 @@ export interface UserProfile {
   photoUrl?: string; // compressed data URL <= 70KB
   online: boolean;
   bio: string;
-  dob?: string; // YYYY-MM-DD (private unless showAge is enabled)
+  dob?: string;
   city?: string;
+  isPrivateProfile?: boolean; // mirrored top-level for fast reads in rules & search
   blockedUserIds?: string[];
   settings?: UserSettings;
+  e2ee?: UserE2eePublic;
   friendIds?: string[];
   createdAt?: number;
   // Derived client-side
@@ -123,7 +159,7 @@ export interface FriendRequest {
 
 export interface LibraryItem {
   id: string;
-  title: string; // spine / card title (editable)
+  title: string;
   fullTitle?: string;
   mediaType: MediaType;
   thumbnail: string;
@@ -153,6 +189,32 @@ export interface Shelf {
   updatedAt?: number;
 }
 
+export interface RoomShelf {
+  id: string;
+  name: string;
+  wall: ShelfWall;
+  position: { x: number; y: number; z: number };
+  width: number;
+  rows: number; // 2–5
+  woodStyle: WoodStyle;
+  items: LibraryItem[];
+}
+
+export interface LibraryRoom {
+  id: string;
+  ownerId: string;
+  name: string;
+  theme: RoomTheme;
+  wallColor: string;
+  floorMaterial: FloorMaterial;
+  visibility: Visibility;
+  allowedUids: string[];
+  order: number;
+  shelves: RoomShelf[];
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface SyncGroup {
   id: string;
   name: string;
@@ -165,6 +227,7 @@ export interface SyncGroup {
   shelves: Shelf[];
   updatedAt: string;
   updatedAtMs?: number;
+  postId?: string;
 }
 
 export interface OpenLibrary {
@@ -209,7 +272,9 @@ export interface FeedPost {
   videoUrl?: string;
   caption: string;
   location?: string;
+  hashtags?: string[];
   visibility: Visibility;
+  allowedUids?: string[];
   likes: number;
   likedBy: string[];
   likedByMe: boolean;
@@ -221,7 +286,7 @@ export interface FeedPost {
 }
 
 export interface SharedLibraryCard {
-  kind: 'book' | 'shelf';
+  kind: 'book' | 'shelf' | 'room';
   id: string;
   title: string;
   subtitle: string;
@@ -229,6 +294,8 @@ export interface SharedLibraryCard {
   thumbnail: string;
   itemCount?: number;
   shelfId?: string;
+  roomId?: string;
+  ownerUid?: string;
   ownerLabel: string;
 }
 
@@ -237,9 +304,17 @@ export interface ChatMessage {
   senderId: string;
   senderName: string;
   text?: string;
+  imageUrl?: string;
+  replyTo?: { id: string; senderName: string; text: string };
   timestamp: string;
   createdAtMs?: number;
-  status: 'sent' | 'read';
+  status: 'sending' | 'sent' | 'read' | 'failed';
+  e2eeState?: 'encrypted' | 'legacy' | 'undecryptable' | 'pending_peer_key';
+  v?: number;
+  ciphertext?: string;
+  iv?: string;
+  senderKeyFp?: string;
+  recipientKeyFp?: string;
   voiceNote?: {
     durationSec: number;
     waveform: number[];
@@ -261,6 +336,7 @@ export interface ChatThread {
   online: boolean;
   folder: 'Friends' | 'Groups' | 'Requests';
   previewText: string;
+  lastMessageEncrypted?: EncryptedPayload | null;
   previewType: 'text' | 'shared_shelf' | 'missed_video' | 'missed_voice' | 'synced' | 'request';
   previewMeta?: string;
   isRead?: boolean;
@@ -271,22 +347,48 @@ export interface ChatThread {
   messages: ChatMessage[];
 }
 
+export type CallType = 'audio' | 'video';
+export type CallStatus = 'ringing' | 'connected' | 'ended' | 'declined' | 'missed';
+
+export interface CallDoc {
+  callId: string;
+  chatId: string;
+  type: CallType;
+  callerId: string;
+  callerName: string;
+  callerHandle?: string;
+  callerAvatar?: string;
+  calleeId: string;
+  calleeName: string;
+  calleeHandle?: string;
+  calleeAvatar?: string;
+  status: CallStatus;
+  offer?: RTCSessionDescriptionInit | null;
+  answer?: RTCSessionDescriptionInit | null;
+  createdAt: number;
+  endedAt?: number | null;
+}
+
 export interface CallSession {
-  active: boolean;
-  chatId?: string;
-  participantName: string;
-  participantHandle: string;
-  initial: string;
-  avatarBg: string;
-  avatarInk: string;
-  photoUrl?: string;
-  mode: 'voice' | 'video';
-  memberCount: number;
+  callId: string;
+  chatId: string;
+  direction: 'outgoing' | 'incoming';
+  type: CallType;
+  status: CallStatus;
+  peerId: string;
+  peerName: string;
+  peerHandle: string;
+  peerAvatar?: string;
+  peerInitial: string;
+  peerAvatarBg: string;
+  peerAvatarInk: string;
   muted: boolean;
-  speakerOn: boolean;
   cameraOff: boolean;
   frontCamera: boolean;
+  speakerOn: boolean;
   startedAt: number;
+  connectedAt?: number;
+  error?: string | null;
 }
 
 export interface LiveOverlayMessage {
@@ -307,14 +409,16 @@ export interface CoScrollState {
   voiceOn: boolean;
   muted: boolean;
   activeIndex: number;
+  postId?: string | null;
   participantIds: string[];
   liveMessages: LiveOverlayMessage[];
 }
 
 export interface DeepLinkTarget {
-  kind: 'shelf' | 'book';
+  kind: 'shelf' | 'book' | 'room' | 'user';
   id: string;
   shelfId?: string;
+  ownerUid?: string;
 }
 
 export interface AppState {
@@ -322,6 +426,7 @@ export interface AppState {
   users: UserProfile[];
   friendRequests: FriendRequest[];
   myShelves: Shelf[];
+  libraryRooms: LibraryRoom[];
   syncGroups: SyncGroup[];
   openLibraries: OpenLibrary[];
   feedPosts: FeedPost[];

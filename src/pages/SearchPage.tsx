@@ -1,423 +1,455 @@
 import React, { useMemo, useState } from 'react';
 import {
-  Check,
+  BookOpen,
   Clock,
-  Copy,
-  Globe2,
-  MessageSquare,
+  Film,
+  Globe,
+  History,
+  IdCard,
+  Lock,
+  MessageCircle,
   Phone,
-  Plus,
+  ScanLine,
   Search,
-  ShieldCheck,
-  UserCheck,
+  Trash2,
   UserPlus,
-  UserX,
+  X,
 } from 'lucide-react';
 import { APP_NAME } from '../config/brand';
 import { useApp } from '../context/AppContext';
-import type { OpenLibrary } from '../types';
 import { Avatar } from '../components/Avatar';
-import { QRVisual } from '../components/QRVisual';
 import { SafeImage } from '../components/SafeImage';
-import { ContributeModal } from '../components/modals/ContributeModal';
 import { IdCardModal } from '../components/modals/IdCardModal';
+import {
+  clearRecentSearches,
+  readRecentSearches,
+  saveRecentSearch,
+} from '../services/localCache';
+
+type FilterTab = 'all' | 'people' | 'posts' | 'shelves';
 
 export const SearchPage: React.FC = () => {
   const {
     state,
-    dataHydrated,
-    sendFriendRequest,
-    acceptFriendRequest,
     openOrCreateDirectChat,
-    blockUser,
+    openUserProfile,
+    sendFriendRequest,
+    cancelFriendRequest,
     startCall,
+    setQrScannerOpen,
     setActiveTab,
-    setOverlayView,
     setLibraryScope,
     setFocusedOpenLibId,
-    saveItemToShelf,
+    setFocusedShelfId,
     showToast,
   } = useApp();
 
-  const [tab, setTab] = useState<'people' | 'open'>('people');
   const [query, setQuery] = useState('');
-  const [copiedId, setCopiedId] = useState(false);
-  const [showFullIdCard, setShowFullIdCard] = useState(false);
-  const [contributeLib, setContributeLib] = useState<OpenLibrary | null>(null);
+  const [filter, setFilter] = useState<FilterTab>('all');
+  const [idModalOpen, setIdModalOpen] = useState(false);
+  const [recent, setRecent] = useState<string[]>(() => readRecentSearches());
 
+  const normalized = query.trim().toLowerCase().replace(/^[@#]/, '');
   const me = state.currentUser;
-  const blockedSet = useMemo(() => new Set(me?.blockedUserIds ?? []), [me?.blockedUserIds]);
+  const blockedIds = useMemo(() => new Set(me?.blockedUserIds ?? []), [me?.blockedUserIds]);
 
-  const filteredPeople = useMemo(() => {
-    const raw = query.trim().toLowerCase();
-    const q = raw.replace(/^[@#]/, '');
-    return state.users.filter((u) => {
-      if (u.id === me?.id) return false;
-      if (blockedSet.has(u.id)) return false;
-      if (!q) return true;
-      const nameLower = (u.fullNameLower || u.name || '').toLowerCase();
-      const userLower = (u.usernameLower || u.username || '').toLowerCase();
-      const idStr = (u.numericId || '').toLowerCase();
-      return (
-        nameLower.includes(q) ||
-        userLower.includes(q) ||
-        idStr.includes(q) ||
-        (u.bio || '').toLowerCase().includes(q)
-      );
-    });
-  }, [state.users, query, me?.id, blockedSet]);
+  const commitRecent = (term: string) => {
+    const clean = term.trim();
+    if (!clean) return;
+    setRecent(saveRecentSearch(clean));
+  };
 
-  const filteredLibs = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return state.openLibraries.filter(
-      (lib) =>
-        !q ||
-        lib.name.toLowerCase().includes(q) ||
-        lib.topic.toLowerCase().includes(q) ||
-        lib.description.toLowerCase().includes(q)
-    );
-  }, [state.openLibraries, query]);
+  const peopleResults = useMemo(() => {
+    return state.users
+      .filter((u) => {
+        if (!me || u.id === me.id) return false;
+        if (blockedIds.has(u.id)) return false;
+        const findPref = u.settings?.privacy?.whoCanFindMe ?? 'everyone';
+        if (findPref === 'friends' && !u.isFriend) return false;
+        if (findPref === 'id_only' && !u.isFriend) {
+          if (!normalized || u.numericId !== normalized) return false;
+        }
+        if (!normalized) return true;
+        return (
+          (u.fullNameLower ?? u.name.toLowerCase()).includes(normalized) ||
+          (u.usernameLower ?? u.username.toLowerCase()).includes(normalized) ||
+          u.numericId.includes(normalized)
+        );
+      })
+      .slice(0, 30);
+  }, [state.users, me, blockedIds, normalized]);
 
-  if (!me) return null;
+  const postResults = useMemo(() => {
+    return state.feedPosts
+      .filter((p) => {
+        if (blockedIds.has(p.authorId)) return false;
+        if (!normalized) return p.visibility === 'public' || p.authorId === me?.id;
+        const tags = (p.hashtags ?? []).join(' ').toLowerCase();
+        return (
+          p.caption.toLowerCase().includes(normalized) ||
+          p.authorUsername.toLowerCase().includes(normalized) ||
+          (p.suggestedBookTitle ?? '').toLowerCase().includes(normalized) ||
+          tags.includes(normalized)
+        );
+      })
+      .slice(0, 24);
+  }, [state.feedPosts, blockedIds, me?.id, normalized]);
 
-  const myIdLine = `@${me.username} • #${me.numericId}`;
+  const shelfResults = useMemo(() => {
+    const own = state.myShelves
+      .filter((s) => !normalized || s.name.toLowerCase().includes(normalized))
+      .map((s) => ({
+        kind: 'personal' as const,
+        id: s.id,
+        title: s.name,
+        subtitle: `My Shelf • ${s.items.length} items`,
+        cover: s.items[0]?.thumbnail ?? '',
+      }));
+    const open = state.openLibraries
+      .filter(
+        (lib) =>
+          !normalized ||
+          lib.name.toLowerCase().includes(normalized) ||
+          lib.topic.toLowerCase().includes(normalized) ||
+          lib.description.toLowerCase().includes(normalized)
+      )
+      .map((lib) => ({
+        kind: 'open' as const,
+        id: lib.id,
+        title: lib.name,
+        subtitle: `Open Library • ${lib.topic} • ${lib.items.length} items`,
+        cover: lib.coverImage,
+      }));
+    return [...own, ...open].slice(0, 20);
+  }, [state.myShelves, state.openLibraries, normalized]);
 
-  const handleCopyMyId = async () => {
-    try {
-      await navigator.clipboard.writeText(myIdLine);
-    } catch {
-      // Ignore in restricted WebView
-    }
-    setCopiedId(true);
-    showToast(`Copied ${myIdLine}`);
-    window.setTimeout(() => setCopiedId(false), 1800);
+  const handleClearRecent = () => {
+    clearRecentSearches();
+    setRecent([]);
+    showToast('Recent searches cleared');
   };
 
   return (
-    <div className="min-h-full bg-white px-4 pt-5 pb-28 dark:bg-slate-950">
-      <header className="mb-3.5 flex items-center justify-between">
-        <div>
-          <h1 className="text-[26px] font-extrabold tracking-tight text-[#1F2937] dark:text-white">
-            Search
-          </h1>
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Find friends by name, @username, or #ID
-          </p>
+    <div className="flex h-full flex-col bg-white dark:bg-slate-950">
+      {/* Unified Header */}
+      <header className="safe-top border-b border-slate-100 bg-white px-4 pb-3 dark:border-slate-800 dark:bg-slate-950">
+        <div className="mb-3 flex items-center justify-between">
+          <div>
+            <h1 className="text-xl font-extrabold tracking-tight text-[#1F2937] dark:text-white">
+              Search
+            </h1>
+            <p className="text-[11px] font-medium text-slate-400">
+              People, posts, reels & shelves — zero phone numbers
+            </p>
+          </div>
+          {me && (
+            <button
+              type="button"
+              onClick={() => setIdModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#E6F6F6] px-3 py-1.5 text-xs font-bold text-[#0EA5A4] dark:bg-teal-950"
+            >
+              <IdCard className="h-3.5 w-3.5" />
+              #{me.numericId}
+            </button>
+          )}
         </div>
-        <button
-          id="btn-open-profile-search"
-          type="button"
-          onClick={() => setOverlayView('profile')}
-          className="rounded-full transition active:scale-95"
-          aria-label="Open My Profile"
+
+        {/* Single Unified Search Bar with QR Scan Button */}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            commitRecent(query);
+          }}
+          className="flex items-center gap-2 rounded-2xl border border-slate-200 bg-[#F4F5F7] px-3 py-2 focus-within:border-[#0EA5A4] focus-within:bg-white dark:border-slate-700 dark:bg-slate-900"
         >
-          <Avatar
-            initial={me.initial}
-            bg={me.avatarBg}
-            ink={me.avatarInk}
-            photoUrl={me.photoUrl}
-            size="sm"
-            online={me.settings?.privacy?.onlineStatus ?? true}
+          <Search className="h-4.5 w-4.5 shrink-0 text-slate-400" />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={`Search ${APP_NAME} by name, @username, #ID, posts...`}
+            className="w-full bg-transparent text-sm text-[#1F2937] outline-none placeholder:text-slate-400 dark:text-white"
           />
-        </button>
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery('')}
+              className="rounded-full p-1 text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800"
+              aria-label="Clear search"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setQrScannerOpen(true)}
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#0EA5A4] text-white shadow-2xs transition active:scale-95"
+            aria-label="Scan QR Code"
+            title="Scan Morsiv QR"
+          >
+            <ScanLine className="h-4 w-4" />
+          </button>
+        </form>
+
+        {/* Instant Filter Pills */}
+        <div className="mt-2.5 flex gap-1.5 overflow-x-auto pb-0.5">
+          {(
+            [
+              { id: 'all', label: 'All' },
+              { id: 'people', label: 'People' },
+              { id: 'posts', label: 'Posts & Reels' },
+              { id: 'shelves', label: 'Shelves' },
+            ] as Array<{ id: FilterTab; label: string }>
+          ).map((pill) => (
+            <button
+              key={pill.id}
+              type="button"
+              onClick={() => setFilter(pill.id)}
+              className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-bold transition ${
+                filter === pill.id
+                  ? 'bg-[#0EA5A4] text-white shadow-xs'
+                  : 'bg-[#F4F5F7] text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+              }`}
+            >
+              {pill.label}
+            </button>
+          ))}
+        </div>
       </header>
 
-      {/* Universal Search Input */}
-      <div className="flex items-center gap-2.5 rounded-full bg-[#F4F5F7] px-4 py-3 dark:bg-slate-800">
-        <Search className="h-[18px] w-[18px] shrink-0 text-slate-400" />
-        <input
-          type="text"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder={
-            tab === 'people'
-              ? 'Search by Name, @username, or #ID'
-              : 'Search open libraries by topic or title'
-          }
-          className="w-full bg-transparent text-[14px] text-[#1F2937] placeholder:text-slate-400 outline-none dark:text-white"
-        />
-      </div>
-
-      {/* Compact "My ID Card" */}
-      <section className="mt-4 flex items-center gap-3.5 rounded-3xl border border-slate-200/80 bg-[#FBF8F3] p-3.5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
-        <button
-          type="button"
-          onClick={() => setShowFullIdCard(true)}
-          className="shrink-0 transition active:scale-95"
-          aria-label="Expand QR ID Card"
-        >
-          <QRVisual seed={`${me.username}:${me.numericId}`} size={68} />
-        </button>
-
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
-            <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#0EA5A4]">
-              My {APP_NAME} ID
-            </span>
-          </div>
-          <p className="mt-0.5 truncate text-[15px] font-extrabold text-[#1F2937] dark:text-white">
-            {me.name}
-          </p>
-          <p className="truncate text-[12px] font-semibold text-slate-600 dark:text-slate-300">
-            {myIdLine}
-          </p>
-          <div className="mt-2 flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleCopyMyId}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#0EA5A4] px-3 py-1.5 text-[11px] font-bold text-white transition active:scale-95"
-            >
-              {copiedId ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-              {copiedId ? 'Copied!' : 'Copy ID'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setOverlayView('profile')}
-              className="rounded-full bg-white px-3 py-1.5 text-[11px] font-bold text-[#1F2937] shadow-xs dark:bg-slate-800 dark:text-white"
-            >
-              My Profile
-            </button>
-          </div>
-        </div>
-      </section>
-
-      {/* Search Tabs: People | Open Libraries */}
-      <div className="mt-4 grid grid-cols-2 rounded-full bg-[#F4F5F7] p-1 dark:bg-slate-800">
-        <button
-          id="search-tab-people"
-          type="button"
-          onClick={() => setTab('people')}
-          className={`rounded-full py-2 text-[13px] font-bold transition ${
-            tab === 'people'
-              ? 'bg-[#0EA5A4] text-white shadow-xs'
-              : 'text-[#1F2937] dark:text-slate-300'
-          }`}
-        >
-          People
-        </button>
-        <button
-          id="search-tab-open"
-          type="button"
-          onClick={() => setTab('open')}
-          className={`rounded-full py-2 text-[13px] font-bold transition ${
-            tab === 'open'
-              ? 'bg-[#0EA5A4] text-white shadow-xs'
-              : 'text-[#1F2937] dark:text-slate-300'
-          }`}
-        >
-          Open Libraries
-        </button>
-      </div>
-
-      {/* Results */}
-      {tab === 'people' ? (
-        <div className="mt-3 space-y-2.5">
-          {!dataHydrated ? (
-            <div className="space-y-2.5 py-2">
-              {[1, 2].map((k) => (
-                <div
-                  key={k}
-                  className="h-24 animate-pulse rounded-3xl bg-[#F4F5F7] dark:bg-slate-800"
-                />
+      {/* Results Body */}
+      <div className="flex-1 overflow-y-auto px-4 pb-24 pt-3 space-y-5">
+        {/* Recent Searches */}
+        {!normalized && recent.length > 0 && (
+          <section>
+            <div className="mb-2 flex items-center justify-between">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-500">
+                <History className="h-3.5 w-3.5" />
+                Recent Searches
+              </span>
+              <button
+                type="button"
+                onClick={handleClearRecent}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-500"
+              >
+                <Trash2 className="h-3 w-3" />
+                Clear
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {recent.map((term) => (
+                <button
+                  key={term}
+                  type="button"
+                  onClick={() => setQuery(term)}
+                  className="rounded-full bg-[#F4F5F7] px-3 py-1.5 text-xs font-semibold text-[#1F2937] hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  {term}
+                </button>
               ))}
             </div>
-          ) : filteredPeople.length === 0 ? (
-            <div className="rounded-3xl bg-[#F4F5F7] px-5 py-12 text-center dark:bg-slate-900">
-              <p className="text-sm font-bold text-[#1F2937] dark:text-white">
-                {query.trim()
-                  ? `No users match “${query}”`
-                  : `No other ${APP_NAME} members yet`}
+          </section>
+        )}
+
+        {/* People Section */}
+        {(filter === 'all' || filter === 'people') && (
+          <section>
+            <h2 className="mb-2 text-xs font-extrabold uppercase tracking-wider text-slate-400">
+              People ({peopleResults.length})
+            </h2>
+            {peopleResults.length === 0 ? (
+              <div className="rounded-2xl bg-[#F4F5F7]/70 px-4 py-6 text-center text-xs text-slate-500 dark:bg-slate-900">
+                No matching users found. Try a @username, 6-digit #ID, or scan a QR card.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {peopleResults.map((u) => {
+                  const isPriv = Boolean(
+                    u.isPrivateProfile ?? u.settings?.privacy?.isPrivateProfile
+                  );
+                  const canMsgDirect = u.isFriend || !isPriv;
+                  return (
+                    <div
+                      key={u.id}
+                      className="flex items-center gap-3 rounded-2xl border border-slate-100 bg-white p-3 shadow-2xs dark:border-slate-800 dark:bg-slate-900"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          commitRecent(query);
+                          openUserProfile(u.id);
+                        }}
+                        className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                      >
+                        <Avatar
+                          initial={u.initial}
+                          bg={u.avatarBg}
+                          ink={u.avatarInk}
+                          photoUrl={u.photoUrl}
+                          size="md"
+                          online={u.online}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <p className="truncate text-sm font-bold text-[#1F2937] dark:text-white">
+                              {u.name}
+                            </p>
+                            {isPriv ? (
+                              <Lock className="h-3 w-3 shrink-0 text-amber-500" />
+                            ) : (
+                              <Globe className="h-3 w-3 shrink-0 text-teal-500" />
+                            )}
+                          </div>
+                          <p className="truncate text-xs text-slate-500 dark:text-slate-400">
+                            @{u.username} • #{u.numericId}
+                          </p>
+                        </div>
+                      </button>
+
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {canMsgDirect ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                commitRecent(query);
+                                void openOrCreateDirectChat(u.id);
+                              }}
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[#E6F6F6] text-[#0EA5A4] dark:bg-teal-950"
+                              aria-label={`Message ${u.name}`}
+                              title="Direct Message"
+                            >
+                              <MessageCircle className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void startCall(u, 'audio')}
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[#F4F5F7] text-[#1F2937] dark:bg-slate-800 dark:text-white"
+                              aria-label={`Call ${u.name}`}
+                              title="Voice Call"
+                            >
+                              <Phone className="h-3.5 w-3.5" />
+                            </button>
+                          </>
+                        ) : u.hasPendingOutgoing ? (
+                          <button
+                            type="button"
+                            onClick={() => void cancelFriendRequest(u.id)}
+                            className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-1.5 text-[11px] font-bold text-amber-700 dark:bg-amber-950/60 dark:text-amber-300"
+                          >
+                            <Clock className="h-3 w-3" />
+                            Requested
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void sendFriendRequest(u)}
+                            className="inline-flex items-center gap-1 rounded-full bg-[#0EA5A4] px-3 py-1.5 text-[11px] font-bold text-white"
+                          >
+                            <UserPlus className="h-3 w-3" />
+                            Request
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* Posts & Reels Section */}
+        {(filter === 'all' || filter === 'posts') && (
+          <section>
+            <h2 className="mb-2 text-xs font-extrabold uppercase tracking-wider text-slate-400">
+              Posts & Reels ({postResults.length})
+            </h2>
+            {postResults.length === 0 ? (
+              <p className="rounded-2xl bg-[#F4F5F7]/70 px-4 py-6 text-center text-xs text-slate-500 dark:bg-slate-900">
+                No visible posts match your search.
               </p>
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Share your ID card ({myIdLine}) so friends can join and find you here.
-              </p>
-            </div>
-          ) : (
-            filteredPeople.map((user) => {
-              const incomingReq = state.friendRequests.find(
-                (r) => r.status === 'pending' && r.fromUid === user.id && r.toUid === me.id
-              );
-              return (
-                <div
-                  key={user.id}
-                  className="flex flex-col gap-2.5 rounded-3xl border border-slate-100 bg-[#F4F5F7]/75 p-3.5 dark:border-slate-800 dark:bg-slate-900"
-                >
-                  <div className="flex items-center gap-3">
-                    <Avatar
-                      initial={user.initial}
-                      bg={user.avatarBg}
-                      ink={user.avatarInk}
-                      photoUrl={user.photoUrl}
-                      size="md"
-                      online={user.online}
-                    />
-                    <div className="min-w-0 flex-1">
-                      <span className="truncate text-[15px] font-extrabold text-[#1F2937] dark:text-white">
-                        {user.name}
-                      </span>
-                      <p className="truncate text-[12px] font-semibold text-[#0EA5A4]">
-                        @{user.username} • #{user.numericId}
-                      </p>
-                      <p className="mt-0.5 truncate text-[12px] text-slate-500 dark:text-slate-400">
-                        {user.bio}
+            ) : (
+              <div className="grid grid-cols-3 gap-1.5">
+                {postResults.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => {
+                      commitRecent(query);
+                      setActiveTab('feed');
+                    }}
+                    className="group relative aspect-square overflow-hidden rounded-xl bg-slate-100 text-left dark:bg-slate-800"
+                  >
+                    <SafeImage src={p.imageUrl} alt={p.caption} className="h-full w-full object-cover" />
+                    <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/25 to-transparent p-1.5">
+                      <p className="truncate text-[9.5px] font-semibold text-white">
+                        @{p.authorUsername}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => void blockUser(user.id)}
-                      className="rounded-full p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-500 dark:hover:bg-rose-950/40"
-                      aria-label={`Block ${user.name}`}
-                      title="Block user"
-                    >
-                      <UserX className="h-4 w-4" />
-                    </button>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    {user.isFriend ? (
-                      <span className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-white py-2 text-[12px] font-bold text-[#7A9A7E] ring-1 ring-slate-200 dark:bg-slate-800 dark:ring-slate-700">
-                        <UserCheck className="h-3.5 w-3.5" /> Friends
-                      </span>
-                    ) : incomingReq ? (
-                      <button
-                        type="button"
-                        onClick={() => void acceptFriendRequest(incomingReq.id)}
-                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-[#0EA5A4] py-2 text-[12px] font-bold text-white"
-                      >
-                        <Check className="h-3.5 w-3.5" /> Accept
-                      </button>
-                    ) : user.hasPendingOutgoing ? (
-                      <span className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-white py-2 text-[12px] font-bold text-amber-700 ring-1 ring-amber-200 dark:bg-slate-800 dark:ring-amber-900">
-                        <Clock className="h-3.5 w-3.5" /> Requested
-                      </span>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => void sendFriendRequest(user)}
-                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-[#0EA5A4] py-2 text-[12px] font-bold text-white"
-                      >
-                        <UserPlus className="h-3.5 w-3.5" /> Add Friend
-                      </button>
+                    {p.mediaType === 'reel' && (
+                      <Film className="absolute right-1.5 top-1.5 h-3.5 w-3.5 text-white drop-shadow" />
                     )}
-
-                    <button
-                      type="button"
-                      onClick={() => void openOrCreateDirectChat(user.id)}
-                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-white py-2 text-[12px] font-bold text-[#1F2937] shadow-xs hover:bg-slate-50 dark:bg-slate-800 dark:text-white"
-                    >
-                      <MessageSquare className="h-3.5 w-3.5" /> Message
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() =>
-                        startCall({
-                          name: user.name,
-                          handle: `@${user.username}`,
-                          initial: user.initial,
-                          avatarBg: user.avatarBg,
-                          avatarInk: user.avatarInk,
-                          photoUrl: user.photoUrl,
-                          mode: 'voice',
-                          memberCount: 2,
-                        })
-                      }
-                      className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#E6F6F6] text-[#0EA5A4] hover:bg-[#d1efef] dark:bg-teal-950/70"
-                      aria-label={`Call ${user.name}`}
-                    >
-                      <Phone className="h-4 w-4" />
-                    </button>
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
-      ) : (
-        <div className="mt-3 space-y-3">
-          {filteredLibs.length === 0 ? (
-            <div className="rounded-3xl bg-[#F4F5F7] px-5 py-12 text-center dark:bg-slate-900">
-              <p className="text-sm font-bold text-[#1F2937] dark:text-white">
-                No open libraries yet
-              </p>
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Create the first public community library inside the Library tab.
-              </p>
-            </div>
-          ) : (
-            filteredLibs.map((lib) => (
-              <div
-                key={lib.id}
-                className="overflow-hidden rounded-3xl border border-slate-200/80 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900"
-              >
-                <div className="relative h-28 w-full overflow-hidden bg-slate-200 dark:bg-slate-800">
-                  <SafeImage
-                    src={lib.coverImage}
-                    alt={lib.name}
-                    className="h-full w-full object-cover"
-                    fallbackLabel={lib.name}
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-slate-900/75 via-slate-900/20 to-transparent" />
-                  <span
-                    className={`absolute top-2.5 left-3 inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10.5px] font-bold ${
-                      lib.mode === 'approval_required'
-                        ? 'bg-amber-400/95 text-[#3D2B0D]'
-                        : 'bg-emerald-500/90 text-white'
-                    }`}
-                  >
-                    {lib.mode === 'approval_required' ? (
-                      <ShieldCheck className="h-3 w-3" />
-                    ) : (
-                      <Globe2 className="h-3 w-3" />
-                    )}
-                    {lib.mode === 'approval_required' ? 'Approval Required' : 'Open for All'}
-                  </span>
-                  <div className="absolute right-3 bottom-2.5 left-3 text-white">
-                    <h3 className="text-base font-extrabold">{lib.name}</h3>
-                    <p className="text-[11px] text-white/85">
-                      {lib.topic} • {lib.contributorsCount} contributors
-                    </p>
-                  </div>
-                </div>
-                <div className="p-3.5">
-                  <p className="text-xs text-slate-600 dark:text-slate-300">{lib.description}</p>
-                  <div className="mt-3 flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFocusedOpenLibId(lib.id);
-                        setLibraryScope('open');
-                        setActiveTab('library');
-                      }}
-                      className="flex-1 rounded-full bg-[#F4F5F7] py-2 text-xs font-bold text-[#1F2937] dark:bg-slate-800 dark:text-white"
-                    >
-                      Open
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setContributeLib(lib)}
-                      className="inline-flex flex-1 items-center justify-center gap-1 rounded-full bg-[#0EA5A4] py-2 text-xs font-bold text-white"
-                    >
-                      <Plus className="h-3.5 w-3.5" /> Contribute
-                    </button>
-                  </div>
-                </div>
+                  </button>
+                ))}
               </div>
-            ))
-          )}
-        </div>
-      )}
+            )}
+          </section>
+        )}
 
-      <IdCardModal open={showFullIdCard} onClose={() => setShowFullIdCard(false)} />
-      <ContributeModal
-        library={contributeLib}
-        authorUsername={me.username}
-        onClose={() => setContributeLib(null)}
-        onSubmit={(payload) => {
-          if (!contributeLib) return;
-          void saveItemToShelf({ kind: 'open', openLibraryId: contributeLib.id }, payload);
-        }}
-      />
+        {/* Shelves & Open Libraries Section */}
+        {(filter === 'all' || filter === 'shelves') && (
+          <section>
+            <h2 className="mb-2 text-xs font-extrabold uppercase tracking-wider text-slate-400">
+              Shelves & Open Libraries ({shelfResults.length})
+            </h2>
+            {shelfResults.length === 0 ? (
+              <p className="rounded-2xl bg-[#F4F5F7]/70 px-4 py-6 text-center text-xs text-slate-500 dark:bg-slate-900">
+                No shelves found.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {shelfResults.map((s) => (
+                  <button
+                    key={`${s.kind}-${s.id}`}
+                    type="button"
+                    onClick={() => {
+                      commitRecent(query);
+                      if (s.kind === 'open') {
+                        setLibraryScope('open');
+                        setFocusedOpenLibId(s.id);
+                      } else {
+                        setLibraryScope('mine');
+                        setFocusedShelfId(s.id);
+                      }
+                      setActiveTab('library');
+                    }}
+                    className="flex w-full items-center gap-3 rounded-2xl border border-slate-100 bg-white p-2.5 text-left shadow-2xs dark:border-slate-800 dark:bg-slate-900"
+                  >
+                    <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[#FBF8F3] text-[#0EA5A4] dark:bg-slate-800">
+                      {s.cover ? (
+                        <SafeImage src={s.cover} alt={s.title} className="h-full w-full object-cover" />
+                      ) : (
+                        <BookOpen className="h-5 w-5" />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-bold text-[#1F2937] dark:text-white">
+                        {s.title}
+                      </p>
+                      <p className="truncate text-xs text-slate-500 dark:text-slate-400">
+                        {s.subtitle}
+                      </p>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+      </div>
+
+      <IdCardModal open={idModalOpen} onClose={() => setIdModalOpen(false)} />
     </div>
   );
 };

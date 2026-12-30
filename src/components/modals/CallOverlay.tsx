@@ -1,137 +1,294 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  Camera,
+  Lock,
   Mic,
   MicOff,
+  Phone,
   PhoneOff,
   RefreshCw,
   Video,
   VideoOff,
-  Volume2,
-  VolumeX,
 } from 'lucide-react';
-import { APP_NAME } from '../../config/brand';
 import { useApp } from '../../context/AppContext';
+import { Avatar } from '../Avatar';
+
+function formatElapsed(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
 
 export const CallOverlay: React.FC = () => {
-  const { callSession, updateCall, endCall } = useApp();
-  const [elapsed, setElapsed] = useState(0);
+  const {
+    incomingCall,
+    callSession,
+    localStream,
+    remoteStream,
+    acceptCall,
+    declineCall,
+    endCall,
+    toggleCallMute,
+    toggleCallCamera,
+    flipCallCamera,
+  } = useApp();
 
+  const localVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  // Live timer once connected
   useEffect(() => {
-    if (!callSession?.active) return;
-    setElapsed(0);
+    if (!callSession || callSession.status !== 'connected') {
+      setElapsedSec(0);
+      return;
+    }
+    const base = callSession.connectedAt ?? Date.now();
     const id = window.setInterval(() => {
-      setElapsed(Math.floor((Date.now() - callSession.startedAt) / 1000));
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - base) / 1000)));
     }, 1000);
     return () => window.clearInterval(id);
-  }, [callSession?.active, callSession?.startedAt]);
+  }, [callSession?.callId, callSession?.status, callSession?.connectedAt]);
 
-  if (!callSession?.active) return null;
+  // Attach local video stream
+  useEffect(() => {
+    const el = localVideoRef.current;
+    if (!el) return;
+    el.srcObject = localStream;
+    if (localStream) {
+      el.play().catch(() => {});
+    }
+  }, [localStream, callSession?.callId, callSession?.type]);
 
-  const mins = String(Math.floor(elapsed / 60)).padStart(2, '0');
-  const secs = String(elapsed % 60).padStart(2, '0');
+  // Attach remote stream to BOTH <video> and <audio> for Android WebView reliability
+  useEffect(() => {
+    if (remoteVideoRef.current) {
+      remoteVideoRef.current.srcObject = remoteStream;
+      if (remoteStream) {
+        remoteVideoRef.current.play().catch(() => {});
+      }
+    }
+    if (remoteAudioRef.current) {
+      remoteAudioRef.current.srcObject = remoteStream;
+      if (remoteStream) {
+        remoteAudioRef.current.play().catch(() => {});
+      }
+    }
+  }, [remoteStream, callSession?.callId, callSession?.type]);
+
+  // 1. Incoming Call Screen (before accepting)
+  if (incomingCall && !callSession) {
+    return (
+      <div className="fixed inset-0 z-[80] flex flex-col items-center justify-between bg-gradient-to-b from-[#0E7490] via-[#0F172A] to-[#0F172A] px-6 py-10 text-white safe-top safe-bottom animate-fade-in">
+        <div className="flex flex-col items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[11px] font-bold backdrop-blur-md">
+            <Lock className="h-3 w-3 text-teal-300" />
+            End-to-End Encrypted {incomingCall.type === 'video' ? 'Video' : 'Voice'} Call
+          </span>
+        </div>
+
+        <div className="flex flex-col items-center text-center">
+          <div className="relative mb-6">
+            <span className="absolute -inset-4 animate-ping rounded-full bg-[#0EA5A4]/35" />
+            <span className="absolute -inset-2 rounded-full bg-[#0EA5A4]/25" />
+            <Avatar
+              initial={(incomingCall.callerName?.[0] ?? 'M').toUpperCase()}
+              bg="#E6F6F6"
+              ink="#0EA5A4"
+              photoUrl={incomingCall.callerAvatar}
+              size="lg"
+            />
+          </div>
+          <h2 className="text-2xl font-extrabold">{incomingCall.callerName}</h2>
+          <p className="mt-1 text-sm font-medium text-teal-200">
+            @{incomingCall.callerHandle || 'morsiv_user'}
+          </p>
+          <p className="mt-4 animate-pulse text-sm font-semibold text-white/80">
+            Incoming {incomingCall.type === 'video' ? 'video' : 'voice'} call...
+          </p>
+        </div>
+
+        <div className="flex w-full max-w-xs items-center justify-around pb-4">
+          <button
+            type="button"
+            onClick={() => void declineCall()}
+            className="flex flex-col items-center gap-2"
+            aria-label="Decline call"
+          >
+            <span className="inline-flex h-16 w-16 items-center justify-center rounded-full bg-rose-500 shadow-lg shadow-rose-900/40 transition active:scale-95">
+              <PhoneOff className="h-7 w-7 text-white" />
+            </span>
+            <span className="text-xs font-bold text-white/85">Decline</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void acceptCall()}
+            className="flex flex-col items-center gap-2"
+            aria-label="Accept call"
+          >
+            <span className="inline-flex h-16 w-16 animate-bounce items-center justify-center rounded-full bg-emerald-500 shadow-lg shadow-emerald-900/40 transition active:scale-95">
+              {incomingCall.type === 'video' ? (
+                <Video className="h-7 w-7 text-white" />
+              ) : (
+                <Phone className="h-7 w-7 text-white" />
+              )}
+            </span>
+            <span className="text-xs font-bold text-white/85">Accept</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // 2. Active Call Screen (outgoing ringing or connected)
+  if (!callSession) return null;
+
+  const isVideo = callSession.type === 'video';
+  const statusLabel =
+    callSession.status === 'connected'
+      ? formatElapsed(elapsedSec)
+      : callSession.status === 'ringing'
+        ? callSession.direction === 'outgoing'
+          ? 'Ringing...'
+          : 'Connecting...'
+        : callSession.status;
 
   return (
-    <div className="fixed inset-0 z-50 mx-auto flex max-w-md flex-col justify-between bg-gradient-to-b from-[#1E3A3D] via-[#1B2B33] to-[#162129] p-6 text-white animate-fade-in">
-      <div className="flex items-center justify-between pt-4">
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold backdrop-blur-md">
-          <span className="h-2 w-2 rounded-full bg-emerald-400 animate-live-dot" />
-          {APP_NAME} {callSession.mode === 'video' ? 'Video' : 'Voice'} • WebRTC Ready
-        </span>
-        <span className="text-xs font-bold tabular-nums text-white/80">
-          {elapsed < 2 ? 'Connecting…' : `${mins}:${secs}`}
-        </span>
-      </div>
+    <div className="fixed inset-0 z-[80] flex flex-col bg-[#0F172A] text-white animate-fade-in">
+      {/* Dedicated hidden audio element guarantees audio output on Android WebView */}
+      <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
 
-      <div className="flex flex-col items-center text-center">
-        <div className="relative">
-          <div className="absolute -inset-4 rounded-full bg-[#0EA5A4]/25 blur-xl" />
-          {callSession.photoUrl ? (
-            <img
-              src={callSession.photoUrl}
-              alt={callSession.participantName}
-              className="relative h-28 w-28 rounded-full border-4 border-white/25 object-cover shadow-2xl"
-            />
-          ) : (
-            <div
-              className="relative flex h-28 w-28 items-center justify-center rounded-full border-4 border-white/25 text-4xl font-extrabold shadow-2xl"
-              style={{ backgroundColor: callSession.avatarBg, color: callSession.avatarInk }}
-            >
-              {callSession.initial}
-            </div>
-          )}
-        </div>
-        <h2 className="mt-6 text-2xl font-extrabold">{callSession.participantName}</h2>
-        <p className="mt-1 text-sm font-medium text-teal-200">{callSession.participantHandle}</p>
-        <p className="mt-2 rounded-full bg-white/10 px-3 py-1 text-xs text-white/80">
-          {callSession.memberCount > 2
-            ? `${callSession.memberCount} participants connected`
-            : callSession.cameraOff
-            ? 'Voice ready • WebRTC signaling in Phase 3'
-            : `Camera preview active • ${callSession.frontCamera ? 'Front' : 'Rear'}`}
-        </p>
+      {/* Remote Video Surface (full-bleed for video calls) */}
+      {isVideo && (
+        <video
+          ref={remoteVideoRef}
+          autoPlay
+          playsInline
+          className={`absolute inset-0 h-full w-full object-cover ${
+            remoteStream ? 'opacity-100' : 'opacity-0'
+          }`}
+        />
+      )}
 
-        {callSession.mode === 'video' && !callSession.cameraOff && (
-          <div className="mt-5 flex items-center gap-2 rounded-2xl border border-white/15 bg-white/10 px-4 py-2 text-xs text-white/90 backdrop-blur-md">
-            <Camera className="h-4 w-4 text-teal-300" />
-            <span>Preview active (WebRTC media connects in Phase 3)</span>
+      {/* Fallback gradient backdrop for audio calls or before remote video arrives */}
+      {(!isVideo || !remoteStream) && (
+        <div className="absolute inset-0 bg-gradient-to-b from-[#0E7490]/90 via-[#1E293B] to-[#0F172A]" />
+      )}
+
+      {/* Top Overlay Header */}
+      <div className="safe-top relative z-10 flex flex-col items-center gap-2 px-5 pt-2">
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-black/30 px-3 py-1 text-[11px] font-bold backdrop-blur-md">
+          <Lock className="h-3 w-3 text-teal-300" />
+          End-to-End Encrypted
+        </span>
+        {callSession.error && (
+          <div className="rounded-xl bg-rose-500/90 px-3 py-1.5 text-center text-xs font-semibold">
+            {callSession.error}
           </div>
         )}
       </div>
 
-      <div className="pb-6">
-        <div className="flex items-center justify-around rounded-3xl bg-white/10 px-3 py-4 backdrop-blur-md">
-          <button
-            type="button"
-            onClick={() => updateCall({ muted: !callSession.muted })}
-            className={`flex h-12 w-12 items-center justify-center rounded-full transition ${
-              callSession.muted ? 'bg-white text-[#1F2937]' : 'bg-white/15 text-white hover:bg-white/25'
-            }`}
-            aria-label="Toggle mute"
-          >
-            {callSession.muted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
-          </button>
+      {/* Center Peer Identity (always visible for audio, hidden when live remote video takes over) */}
+      <div className="relative z-10 flex flex-1 flex-col items-center justify-center px-6 text-center">
+        {(!isVideo || !remoteStream) && (
+          <>
+            <div className="relative mb-5">
+              {callSession.status === 'ringing' && (
+                <span className="absolute -inset-3 animate-ping rounded-full bg-[#0EA5A4]/35" />
+              )}
+              <Avatar
+                initial={callSession.peerInitial}
+                bg={callSession.peerAvatarBg}
+                ink={callSession.peerAvatarInk}
+                photoUrl={callSession.peerAvatar}
+                size="lg"
+              />
+            </div>
+            <h2 className="text-2xl font-extrabold">{callSession.peerName}</h2>
+            <p className="mt-1 text-sm text-teal-200">{callSession.peerHandle}</p>
+            <p className="mt-3 rounded-full bg-black/25 px-3.5 py-1 text-sm font-bold backdrop-blur-sm">
+              {statusLabel}
+            </p>
+          </>
+        )}
 
-          <button
-            type="button"
-            onClick={() => updateCall({ speakerOn: !callSession.speakerOn })}
-            className={`flex h-12 w-12 items-center justify-center rounded-full transition ${
-              callSession.speakerOn ? 'bg-white text-[#1F2937]' : 'bg-white/15 text-white hover:bg-white/25'
-            }`}
-            aria-label="Toggle speaker"
-          >
-            {callSession.speakerOn ? <Volume2 className="h-5 w-5" /> : <VolumeX className="h-5 w-5" />}
-          </button>
+        {isVideo && remoteStream && (
+          <div className="mt-auto mb-4 rounded-full bg-black/40 px-3.5 py-1 text-xs font-bold backdrop-blur-md">
+            {callSession.peerName} • {statusLabel}
+          </div>
+        )}
+      </div>
 
-          <button
-            type="button"
-            onClick={() => updateCall({ cameraOff: !callSession.cameraOff, mode: callSession.cameraOff ? 'video' : callSession.mode })}
-            className={`flex h-12 w-12 items-center justify-center rounded-full transition ${
-              !callSession.cameraOff ? 'bg-[#0EA5A4] text-white' : 'bg-white/15 text-white hover:bg-white/25'
-            }`}
-            aria-label="Toggle camera"
-          >
-            {callSession.cameraOff ? <VideoOff className="h-5 w-5" /> : <Video className="h-5 w-5" />}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => updateCall({ frontCamera: !callSession.frontCamera })}
-            className="flex h-12 w-12 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25"
-            aria-label="Flip camera"
-          >
-            <RefreshCw className="h-5 w-5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={endCall}
-            className="flex h-12 w-12 items-center justify-center rounded-full bg-rose-500 text-white shadow-lg hover:bg-rose-600"
-            aria-label="End call"
-          >
-            <PhoneOff className="h-5 w-5" />
-          </button>
+      {/* Local PiP Preview (video calls) */}
+      {isVideo && (
+        <div className="absolute right-4 top-24 z-20 h-36 w-24 overflow-hidden rounded-2xl border-2 border-white/40 bg-slate-900 shadow-2xl">
+          <video
+            ref={localVideoRef}
+            muted
+            autoPlay
+            playsInline
+            className={`h-full w-full object-cover ${
+              callSession.frontCamera ? 'scale-x-[-1]' : ''
+            } ${callSession.cameraOff ? 'opacity-0' : 'opacity-100'}`}
+          />
+          {callSession.cameraOff && (
+            <div className="absolute inset-0 flex items-center justify-center bg-slate-800 text-[10px] font-bold text-slate-300">
+              Cam Off
+            </div>
+          )}
         </div>
+      )}
+
+      {/* Bottom Controls */}
+      <div className="safe-bottom relative z-10 flex items-center justify-center gap-4 bg-gradient-to-t from-black/75 via-black/40 to-transparent px-6 pt-5 pb-6">
+        <button
+          type="button"
+          onClick={toggleCallMute}
+          className={`inline-flex h-13 w-13 items-center justify-center rounded-full backdrop-blur-md transition active:scale-95 ${
+            callSession.muted ? 'bg-white text-slate-900' : 'bg-white/20 text-white'
+          }`}
+          aria-label={callSession.muted ? 'Unmute microphone' : 'Mute microphone'}
+        >
+          {callSession.muted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
+        </button>
+
+        {isVideo && (
+          <>
+            <button
+              type="button"
+              onClick={toggleCallCamera}
+              className={`inline-flex h-13 w-13 items-center justify-center rounded-full backdrop-blur-md transition active:scale-95 ${
+                callSession.cameraOff ? 'bg-white text-slate-900' : 'bg-white/20 text-white'
+              }`}
+              aria-label={callSession.cameraOff ? 'Turn camera on' : 'Turn camera off'}
+            >
+              {callSession.cameraOff ? (
+                <VideoOff className="h-5 w-5" />
+              ) : (
+                <Video className="h-5 w-5" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void flipCallCamera()}
+              className="inline-flex h-13 w-13 items-center justify-center rounded-full bg-white/20 text-white backdrop-blur-md transition active:scale-95"
+              aria-label="Flip front/back camera"
+            >
+              <RefreshCw className="h-5 w-5" />
+            </button>
+          </>
+        )}
+
+        <button
+          type="button"
+          onClick={() => void endCall()}
+          className="inline-flex h-15 w-15 items-center justify-center rounded-full bg-rose-500 text-white shadow-xl shadow-rose-900/50 transition active:scale-95"
+          aria-label="End call"
+        >
+          <PhoneOff className="h-6 w-6" />
+        </button>
       </div>
     </div>
   );

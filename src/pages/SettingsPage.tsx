@@ -24,7 +24,6 @@ import type {
   CoScrollInvitePermission,
   LibraryViewMode,
   RequestPermission,
-  SyncDuration,
   TextSizePreference,
   ThemePreference,
   UserSettings,
@@ -80,6 +79,7 @@ export const SettingsPage: React.FC = () => {
     unblockUser,
     clearLocalCache,
     setOverlayView,
+    openE2eeBackupModal,
     signOut,
     deleteAccount,
     showToast,
@@ -276,6 +276,25 @@ export const SettingsPage: React.FC = () => {
 
           <button
             type="button"
+            onClick={() => openE2eeBackupModal('setup')}
+            className="flex w-full items-center justify-between border-b border-slate-100 py-3 text-left dark:border-slate-800"
+          >
+            <div className="flex items-center gap-2">
+              <KeyRound className="h-4 w-4 text-[#0EA5A4]" />
+              <div>
+                <p className="text-[13px] font-bold text-[#1F2937] dark:text-white">
+                  Encrypted Chat Backup
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  Back up your E2EE key with a PIN
+                </p>
+              </div>
+            </div>
+            <ChevronRight className="h-4 w-4 text-slate-400" />
+          </button>
+
+          <button
+            type="button"
             onClick={handleExportData}
             className="flex w-full items-center justify-between border-b border-slate-100 py-3 text-left dark:border-slate-800"
           >
@@ -316,7 +335,19 @@ export const SettingsPage: React.FC = () => {
           </div>
 
           <div className="space-y-3 divide-y divide-slate-100 dark:divide-slate-800">
-            <div className="flex items-center justify-between gap-2 pb-1">
+            <ToggleRow
+              label="Private Account"
+              description="Public profiles can be messaged directly by anyone. Private profiles require your approval before someone can message you or view private content."
+              checked={settings.privacy.isPrivateProfile}
+              onChange={(val) =>
+                patch((c) => ({
+                  ...c,
+                  privacy: { ...c.privacy, isPrivateProfile: val },
+                }))
+              }
+            />
+
+            <div className="flex items-center justify-between gap-2 pt-2.5 pb-1">
               <span className="text-[13px] font-bold text-[#1F2937] dark:text-white">
                 Who can find me
               </span>
@@ -459,7 +490,10 @@ export const SettingsPage: React.FC = () => {
                 onChange={(e) =>
                   patch((c) => ({
                     ...c,
-                    library: { ...c.library, defaultSyncDuration: e.target.value as SyncDuration },
+                    library: {
+                      ...c.library,
+                      defaultSyncDuration: e.target.value as '24 Hours' | '7 Days' | 'Always',
+                    },
                   }))
                 }
                 className="rounded-xl bg-[#F4F5F7] px-2.5 py-1.5 text-xs font-semibold text-[#1F2937] outline-none dark:bg-slate-800 dark:text-white"

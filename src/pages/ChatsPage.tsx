@@ -11,8 +11,9 @@ import {
 } from 'lucide-react';
 import { APP_NAME } from '../config/brand';
 import { useApp } from '../context/AppContext';
-import type { ChatFolder, ChatThread } from '../types';
+import type { ChatFolder, ChatThread, UserProfile } from '../types';
 import { Avatar } from '../components/Avatar';
+import { PullToRefresh } from '../components/PullToRefresh';
 import { IdCardModal } from '../components/modals/IdCardModal';
 
 const FOLDERS: ChatFolder[] = ['All', 'Friends', 'Groups', 'Calls', 'Requests'];
@@ -24,6 +25,8 @@ export const ChatsPage: React.FC = () => {
     setActiveChatId,
     setActiveTab,
     setOverlayView,
+    openUserProfile,
+    triggerRefresh,
     startCall,
     acceptFriendRequest,
     declineFriendRequest,
@@ -68,19 +71,27 @@ export const ChatsPage: React.FC = () => {
     });
   }, [state.chats, state.users, folder, query]);
 
-  const handleQuickCall = (chat: ChatThread, mode: 'voice' | 'video', e: React.MouseEvent) => {
-    e.stopPropagation();
-    startCall({
-      chatId: chat.id,
+  const peerForChat = (chat: ChatThread): UserProfile => {
+    const peerId = chat.memberIds.find((id) => id !== me?.id) ?? chat.id;
+    const found = state.users.find((u) => u.id === peerId);
+    if (found) return found;
+    return {
+      id: peerId,
       name: chat.name,
-      handle: chat.handle,
+      username: chat.handle.replace(/^@/, ''),
+      numericId: '000000',
       initial: chat.initial,
       avatarBg: chat.avatarBg,
       avatarInk: chat.avatarInk,
       photoUrl: chat.photoUrl,
-      mode,
-      memberCount: chat.memberIds.length,
-    });
+      online: chat.online,
+      bio: '',
+    };
+  };
+
+  const handleQuickCall = (chat: ChatThread, mode: 'voice' | 'video', e: React.MouseEvent) => {
+    e.stopPropagation();
+    void startCall(peerForChat(chat), mode === 'video' ? 'video' : 'audio', chat.id);
   };
 
   const handleCreateGroup = async (e: React.FormEvent) => {
@@ -93,7 +104,7 @@ export const ChatsPage: React.FC = () => {
   };
 
   return (
-    <div className="flex min-h-full flex-col bg-white pb-24 dark:bg-slate-950">
+    <PullToRefresh onRefresh={triggerRefresh} className="flex h-full flex-col bg-white pb-24 dark:bg-slate-950">
       {/* Header matching Morsiv layout */}
       <header className="flex items-center justify-between px-5 pt-5 pb-3.5">
         <div className="flex items-center gap-2.5">
@@ -134,22 +145,12 @@ export const ChatsPage: React.FC = () => {
             onClick={() => {
               const first = state.chats[0];
               if (first) {
-                startCall({
-                  chatId: first.id,
-                  name: first.name,
-                  handle: first.handle,
-                  initial: first.initial,
-                  avatarBg: first.avatarBg,
-                  avatarInk: first.avatarInk,
-                  photoUrl: first.photoUrl,
-                  mode: 'video',
-                  memberCount: first.memberIds.length,
-                });
+                void startCall(peerForChat(first), 'video', first.id);
               } else {
                 setActiveTab('search');
               }
             }}
-            className="flex h-10 w-10 items-center justify-center rounded-full text-[#1F2937] transition hover:bg-[#F4F5F7]"
+            className="flex h-10 w-10 items-center justify-center rounded-full text-[#1F2937] transition hover:bg-[#F4F5F7] dark:text-white dark:hover:bg-slate-800"
             aria-label="Start quick video call"
           >
             <Video className="h-[22px] w-[22px]" strokeWidth={1.85} />
@@ -159,22 +160,12 @@ export const ChatsPage: React.FC = () => {
             onClick={() => {
               const first = state.chats[0];
               if (first) {
-                startCall({
-                  chatId: first.id,
-                  name: first.name,
-                  handle: first.handle,
-                  initial: first.initial,
-                  avatarBg: first.avatarBg,
-                  avatarInk: first.avatarInk,
-                  photoUrl: first.photoUrl,
-                  mode: 'voice',
-                  memberCount: first.memberIds.length,
-                });
+                void startCall(peerForChat(first), 'audio', first.id);
               } else {
                 setActiveTab('search');
               }
             }}
-            className="flex h-10 w-10 items-center justify-center rounded-full text-[#1F2937] transition hover:bg-[#F4F5F7]"
+            className="flex h-10 w-10 items-center justify-center rounded-full text-[#1F2937] transition hover:bg-[#F4F5F7] dark:text-white dark:hover:bg-slate-800"
             aria-label="Start quick voice call"
           >
             <Phone className="h-[20px] w-[20px]" strokeWidth={1.85} />
@@ -259,18 +250,31 @@ export const ChatsPage: React.FC = () => {
                 key={req.id}
                 className="flex items-center gap-3 rounded-3xl border border-slate-100 bg-[#F4F5F7]/75 p-3.5"
               >
-                <Avatar
-                  initial={req.fromInitial}
-                  bg={req.fromAvatarBg}
-                  ink={req.fromAvatarInk}
-                  photoUrl={req.fromPhotoUrl}
-                  size="md"
-                />
+                <button
+                  type="button"
+                  onClick={() => openUserProfile(req.fromUid)}
+                  className="shrink-0 rounded-full"
+                  aria-label={`View ${req.fromName}'s profile`}
+                >
+                  <Avatar
+                    initial={req.fromInitial}
+                    bg={req.fromAvatarBg}
+                    ink={req.fromAvatarInk}
+                    photoUrl={req.fromPhotoUrl}
+                    size="md"
+                  />
+                </button>
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-[15px] font-bold text-[#1F2937]">{req.fromName}</p>
-                  <p className="truncate text-xs font-medium text-[#0EA5A4]">
-                    @{req.fromUsername} • #{req.fromNumericId}
-                  </p>
+                  <button
+                    type="button"
+                    onClick={() => openUserProfile(req.fromUid)}
+                    className="block max-w-full text-left"
+                  >
+                    <p className="truncate text-[15px] font-bold text-[#1F2937]">{req.fromName}</p>
+                    <p className="truncate text-xs font-medium text-[#0EA5A4]">
+                      @{req.fromUsername} • #{req.fromNumericId}
+                    </p>
+                  </button>
                   <div className="mt-2 flex gap-2">
                     <button
                       type="button"
@@ -460,6 +464,6 @@ export const ChatsPage: React.FC = () => {
       )}
 
       <IdCardModal open={showIdCard} onClose={() => setShowIdCard(false)} />
-    </div>
+    </PullToRefresh>
   );
 };

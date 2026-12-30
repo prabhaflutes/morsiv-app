@@ -16,7 +16,10 @@ export const ShareModal: React.FC<ShareModalProps> = ({ card, onClose }) => {
 
   if (!card) return null;
 
-  const shareUrl = buildLibraryShareLink(card.kind, card.id, card.shelfId);
+  const shareUrl =
+    card.kind === 'room'
+      ? `https://morsiv-app.vercel.app/?share=room:${card.ownerUid ?? ''}:${card.id}`
+      : buildLibraryShareLink(card.kind, card.id, card.shelfId);
 
   const handleCopy = async () => {
     try {

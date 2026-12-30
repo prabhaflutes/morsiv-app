@@ -34,6 +34,7 @@ import { EditShelfModal } from '../components/modals/EditShelfModal';
 import { ItemPlayerModal } from '../components/modals/ItemPlayerModal';
 import { ShareModal } from '../components/modals/ShareModal';
 import { SyncModal } from '../components/modals/SyncModal';
+import { LibraryRoomStudio } from '../components/library/LibraryRoomStudio';
 
 const MEDIA_FILTERS: Array<{ id: 'all' | MediaType; label: string }> = [
   { id: 'all', label: 'All' },
@@ -793,6 +794,9 @@ export const LibraryPage: React.FC = () => {
         {/* MY LIBRARY & SYNCED SHELVES */}
         {libraryScope !== 'open' && (
           <div className={libraryView === 'room' ? 'space-y-6 pt-1' : 'space-y-4'}>
+            {libraryScope === 'mine' && libraryView === 'room' && (
+              <LibraryRoomStudio />
+            )}
             {libraryView === 'room' && (
               <div className="flex items-center justify-between px-1 text-[11px] font-semibold text-[#7A5E3E]">
                 <span>Sunlit Oak Room • Tap any book spine to inspect</span>

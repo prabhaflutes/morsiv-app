@@ -24,34 +24,70 @@ import {
 } from 'firebase/firestore';
 import { auth, db, isFirebaseConfigured } from '../services/firebase';
 import {
+  clearSwrCacheForUid,
+  getLastSignedInUid,
+  readSwrCache,
+  writeSwrCache,
+} from '../services/localCache';
+import {
+  decryptChatPayload,
+  encryptChatPayload,
+  ensureE2eeIdentity,
+  getLocalE2eeIdentity,
+  idbDeleteIdentity,
+  restoreE2eeFromPinBackup,
+} from '../services/e2eeService';
+import {
+  ActiveCallController,
+  declineIncomingCall,
+  startWebAudioRingtone,
+} from '../services/callService';
+import {
+  addItemToRoomShelf,
+  addShelfToRoom,
+  createLibraryRoomDoc,
+  deleteLibraryRoomDoc,
+  roomsCollection,
+  updateLibraryRoomDoc,
+} from '../services/libraryService';
+import {
   DEFAULT_USER_SETTINGS,
   type AppState,
   type AppViewOverlay,
+  type CallDoc,
   type CallSession,
+  type CallType,
   type ChatMessage,
   type ChatThread,
   type CoScrollState,
   type DeepLinkTarget,
+  type EncryptedPayload,
   type FeedComment,
   type FeedPost,
   type FriendRequest,
   type LibraryItem,
+  type LibraryRoom,
   type LibraryScope,
   type LibraryViewMode,
   type MediaType,
   type NavTab,
   type OpenLibrary,
   type OpenLibraryMode,
+  type RoomTheme,
   type SharedLibraryCard,
   type Shelf,
+  type ShelfWall,
   type SyncDuration,
   type SyncGroup,
   type SyncPermission,
+  type UserE2eePublic,
   type UserProfile,
   type UserSettings,
   type Visibility,
+  type WoodStyle,
 } from '../types';
 import { formatFirebaseError } from '../utils/firebaseErrors';
+import { hapticLight, hapticSuccess } from '../utils/haptics';
 
 export interface ToastNotice {
   id: string;
@@ -68,6 +104,7 @@ const DEFAULT_COSCROLL: CoScrollState = {
   voiceOn: true,
   muted: false,
   activeIndex: 0,
+  postId: null,
   participantIds: [],
   liveMessages: [],
 };
@@ -96,6 +133,11 @@ function nowTimeLabel(): string {
   return new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
+function extractHashtags(text: string): string[] {
+  const matches = text.match(/#[a-zA-Z0-9_]+/g);
+  return matches ? Array.from(new Set(matches.map((m) => m.toLowerCase()))) : [];
+}
+
 function parseDeepLinkFromUrl(): DeepLinkTarget | null {
   try {
     const raw = new URLSearchParams(window.location.search).get('share');
@@ -104,11 +146,17 @@ function parseDeepLinkFromUrl(): DeepLinkTarget | null {
     if (parts[0] === 'shelf' && parts[1]) {
       return { kind: 'shelf', id: parts[1] };
     }
+    if (parts[0] === 'room' && parts[2]) {
+      return { kind: 'room', ownerUid: parts[1], id: parts[2] };
+    }
     if (parts[0] === 'book' && parts[2]) {
       return { kind: 'book', shelfId: parts[1], id: parts[2] };
     }
     if (parts[0] === 'book' && parts[1]) {
       return { kind: 'book', id: parts[1] };
+    }
+    if (parts[0] === 'user' && parts[1]) {
+      return { kind: 'user', id: parts[1] };
     }
   } catch {
     // Ignore malformed URLs
@@ -116,10 +164,21 @@ function parseDeepLinkFromUrl(): DeepLinkTarget | null {
   return null;
 }
 
+interface E2eeLocalInfo {
+  uid: string;
+  privateKeyJwk: JsonWebKey;
+  publicKeyJwk: JsonWebKey;
+  keyFingerprint: string;
+  keyVersion: number;
+  updatedAt: number;
+}
+
 interface AppContextValue {
   state: AppState;
   authReady: boolean;
+  isSyncing: boolean;
   dataHydrated: boolean;
+  hasCachedSession: boolean;
   firebaseUser: FirebaseUser | null;
   needsEmailVerification: boolean;
   needsOnboarding: boolean;
@@ -128,11 +187,15 @@ interface AppContextValue {
   completeOnboarding: (profile: UserProfile) => void;
   signOut: () => Promise<void>;
   deleteAccount: () => Promise<void>;
+  triggerRefresh: () => void;
 
+  // Navigation & Overlays
   activeTab: NavTab;
   setActiveTab: (tab: NavTab) => void;
   overlayView: AppViewOverlay;
   setOverlayView: (v: AppViewOverlay) => void;
+  viewedUserId: string | null;
+  openUserProfile: (uid: string) => void;
   activeChatId: string | null;
   setActiveChatId: (id: string | null) => void;
   libraryView: LibraryViewMode;
@@ -143,25 +206,36 @@ interface AppContextValue {
   setFocusedShelfId: (id: string | null) => void;
   focusedOpenLibId: string | null;
   setFocusedOpenLibId: (id: string | null) => void;
-  sharedPreview: { shelf?: Shelf; item?: LibraryItem } | null;
+  sharedPreview: { shelf?: Shelf; item?: LibraryItem; room?: LibraryRoom } | null;
   clearSharedPreview: () => void;
+  qrScannerOpen: boolean;
+  setQrScannerOpen: (open: boolean) => void;
 
+  // E2EE
+  e2eeIdentity: E2eeLocalInfo | null;
+  e2eeBackupModalOpen: boolean;
+  e2eeBackupMode: 'setup' | 'restore';
+  openE2eeBackupModal: (mode: 'setup' | 'restore') => void;
+  closeE2eeBackupModal: () => void;
+  restoreE2eeWithPin: (pin: string) => Promise<void>;
+  resetE2eeKeypair: () => Promise<void>;
+
+  // Toast
   toast: ToastNotice | null;
   showToast: (message: string, tone?: ToastNotice['tone']) => void;
+
+  // WebRTC Calling
+  incomingCall: CallDoc | null;
   callSession: CallSession | null;
-  startCall: (opts: {
-    chatId?: string;
-    name: string;
-    handle: string;
-    initial: string;
-    avatarBg: string;
-    avatarInk: string;
-    photoUrl?: string;
-    mode: 'voice' | 'video';
-    memberCount?: number;
-  }) => void;
-  updateCall: (patch: Partial<CallSession>) => void;
-  endCall: () => void;
+  localStream: MediaStream | null;
+  remoteStream: MediaStream | null;
+  startCall: (peer: UserProfile, type: CallType, chatId?: string) => Promise<void>;
+  acceptCall: () => Promise<void>;
+  declineCall: () => Promise<void>;
+  endCall: () => Promise<void>;
+  toggleCallMute: () => void;
+  toggleCallCamera: () => void;
+  flipCallCamera: () => Promise<void>;
 
   // Profile & Settings
   updateSettings: (next: UserSettings) => Promise<void>;
@@ -185,29 +259,52 @@ interface AppContextValue {
     imageUrl: string;
     videoUrl?: string;
     visibility: Visibility;
+    allowedUids?: string[];
     location?: string;
     suggestedBookTitle?: string;
   }) => Promise<void>;
+  updatePostAudience: (postId: string, visibility: Visibility, allowedUids?: string[]) => Promise<void>;
   deleteFeedPost: (postId: string) => Promise<void>;
   toggleLike: (postId: string) => Promise<void>;
   addComment: (postId: string, text: string) => Promise<void>;
+  startPostSyncSession: (opts: {
+    post: FeedPost;
+    targetUserIds: string[];
+    duration: SyncDuration;
+  }) => Promise<void>;
   takeCoScrollControl: () => Promise<void>;
   toggleCoScrollVoice: () => Promise<void>;
   setCoScrollIndex: (idx: number) => Promise<void>;
   sendQuickOverlayMessage: (text: string) => Promise<void>;
 
   // Chats & Friends
-  sendMessage: (chatId: string, text: string) => Promise<boolean>;
+  sendMessage: (chatId: string, text: string, imageUrl?: string) => Promise<boolean>;
   sendVoiceNote: (chatId: string, durationSec: number) => Promise<void>;
   shareCardToChat: (chatId: string, card: SharedLibraryCard) => Promise<void>;
   openOrCreateDirectChat: (userId: string) => Promise<void>;
   createGroupChat: (name: string, memberIds: string[]) => Promise<void>;
   sendFriendRequest: (toUser: UserProfile) => Promise<void>;
+  cancelFriendRequest: (toUserId: string) => Promise<void>;
   acceptFriendRequest: (requestId: string) => Promise<void>;
   declineFriendRequest: (requestId: string) => Promise<void>;
   removeFriend: (userId: string) => Promise<void>;
 
-  // Personal & Synced Library
+  // 3D Library Rooms
+  createRoom: (opts: {
+    name: string;
+    theme: RoomTheme;
+    visibility: Visibility;
+    allowedUids?: string[];
+  }) => Promise<LibraryRoom | null>;
+  updateRoom: (roomId: string, patch: Partial<Omit<LibraryRoom, 'id' | 'ownerId'>>) => Promise<void>;
+  deleteRoom: (roomId: string) => Promise<void>;
+  addShelfInRoom: (
+    roomId: string,
+    opts: { name: string; wall: ShelfWall; rows: number; woodStyle: WoodStyle }
+  ) => Promise<void>;
+  addItemInRoomShelf: (roomId: string, shelfId: string, item: LibraryItem) => Promise<void>;
+
+  // Legacy Shelves & Sync Groups
   createShelf: (name: string, plaqueSubtitle?: string) => Promise<string>;
   renameShelf: (shelfId: string, newName: string) => Promise<void>;
   deleteShelf: (shelfId: string) => Promise<void>;
@@ -238,7 +335,6 @@ interface AppContextValue {
     }
   ) => Promise<void>;
 
-  // Sync Groups
   createOrUpdateSyncGroup: (opts: {
     name: string;
     memberIds: string[];
@@ -251,7 +347,6 @@ interface AppContextValue {
   addMemberToSyncGroup: (groupId: string, memberId: string) => Promise<void>;
   unsyncGroup: (groupId: string) => Promise<void>;
 
-  // Open Libraries
   createOpenLibrary: (opts: {
     name: string;
     topic: string;
@@ -269,35 +364,68 @@ interface AppContextValue {
 const AppContext = createContext<AppContextValue | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  // Frame-0 SWR hydration directly from localCache keyed by lastSignedInUid
+  const initialCache = useMemo(() => {
+    const uid = getLastSignedInUid();
+    if (!uid) return null;
+    return readSwrCache(uid);
+  }, []);
+
+  const hasCachedSession = Boolean(initialCache?.userProfile);
+
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
-  const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
-  const [authReady, setAuthReady] = useState(!isFirebaseConfigured);
-  const [dataHydrated, setDataHydrated] = useState(false);
+  const [currentUser, setCurrentUser] = useState<UserProfile | null>(initialCache?.userProfile ?? null);
+  const [authReady, setAuthReady] = useState(!isFirebaseConfigured || hasCachedSession);
+  const [isSyncing, setIsSyncing] = useState(Boolean(isFirebaseConfigured && hasCachedSession));
+  const [dataHydrated, setDataHydrated] = useState(hasCachedSession);
   const [needsEmailVerification, setNeedsEmailVerification] = useState(false);
   const [needsOnboarding, setNeedsOnboarding] = useState(false);
 
-  const [rawUsers, setRawUsers] = useState<UserProfile[]>([]);
+  const [rawUsers, setRawUsers] = useState<UserProfile[]>(initialCache?.friends ?? []);
   const [friendRequests, setFriendRequests] = useState<FriendRequest[]>([]);
   const [myShelves, setMyShelves] = useState<Shelf[]>([]);
+  const [libraryRooms, setLibraryRooms] = useState<LibraryRoom[]>(initialCache?.libraryRooms ?? []);
   const [syncGroups, setSyncGroups] = useState<SyncGroup[]>([]);
   const [openLibraries, setOpenLibraries] = useState<OpenLibrary[]>([]);
-  const [publicPosts, setPublicPosts] = useState<FeedPost[]>([]);
+  const [publicPosts, setPublicPosts] = useState<FeedPost[]>(initialCache?.feedPosts ?? []);
+  const [friendPosts, setFriendPosts] = useState<FeedPost[]>([]);
+  const [specificPosts, setSpecificPosts] = useState<FeedPost[]>([]);
   const [myPosts, setMyPosts] = useState<FeedPost[]>([]);
-  const [rawChats, setRawChats] = useState<ChatThread[]>([]);
-  const [activeMessages, setActiveMessages] = useState<Record<string, ChatMessage[]>>({});
+  const [rawChats, setRawChats] = useState<ChatThread[]>(initialCache?.chats ?? []);
+  const [decryptedPreviews, setDecryptedPreviews] = useState<Record<string, string>>({});
+  const [rawActiveMessages, setRawActiveMessages] = useState<Record<string, ChatMessage[]>>({});
+  const [decryptedActiveMessages, setDecryptedActiveMessages] = useState<Record<string, ChatMessage[]>>({});
   const [coScrollDoc, setCoScrollDoc] = useState<CoScrollState>(DEFAULT_COSCROLL);
 
-  const [activeTab, setActiveTab] = useState<NavTab>('chats');
+  const [activeTab, setActiveTabState] = useState<NavTab>(initialCache?.lastActiveTab ?? 'chats');
   const [overlayView, setOverlayView] = useState<AppViewOverlay>('none');
+  const [viewedUserId, setViewedUserId] = useState<string | null>(null);
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
-  const [libraryView, setLibraryView] = useState<LibraryViewMode>('simple');
+  const [libraryView, setLibraryView] = useState<LibraryViewMode>('room');
   const [libraryScope, setLibraryScope] = useState<LibraryScope>('mine');
   const [focusedShelfId, setFocusedShelfId] = useState<string | null>(null);
   const [focusedOpenLibId, setFocusedOpenLibId] = useState<string | null>(null);
-  const [sharedPreview, setSharedPreview] = useState<{ shelf?: Shelf; item?: LibraryItem } | null>(null);
-  const [toast, setToast] = useState<ToastNotice | null>(null);
-  const [callSession, setCallSession] = useState<CallSession | null>(null);
+  const [sharedPreview, setSharedPreview] = useState<{
+    shelf?: Shelf;
+    item?: LibraryItem;
+    room?: LibraryRoom;
+  } | null>(null);
+  const [qrScannerOpen, setQrScannerOpen] = useState(false);
 
+  // E2EE State (private key stays strictly in memory + IndexedDB)
+  const [e2eeIdentity, setE2eeIdentity] = useState<E2eeLocalInfo | null>(null);
+  const [e2eeBackupModalOpen, setE2eeBackupModalOpen] = useState(false);
+  const [e2eeBackupMode, setE2eeBackupMode] = useState<'setup' | 'restore'>('setup');
+
+  // WebRTC Call State
+  const [incomingCall, setIncomingCall] = useState<CallDoc | null>(null);
+  const [callSession, setCallSession] = useState<CallSession | null>(null);
+  const [localStream, setLocalStream] = useState<MediaStream | null>(null);
+  const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  const callCtrlRef = useRef<ActiveCallController | null>(null);
+  const stopRingtoneRef = useRef<(() => void) | null>(null);
+
+  const [toast, setToast] = useState<ToastNotice | null>(null);
   const pendingDeepLinkRef = useRef<DeepLinkTarget | null>(parseDeepLinkFromUrl());
   const appliedDefaultsRef = useRef(false);
 
@@ -308,6 +436,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setToast((prev) => (prev?.id === id ? null : prev));
     }, 3000);
   }, []);
+
+  const setActiveTab = useCallback(
+    (tab: NavTab) => {
+      setActiveTabState(tab);
+      if (currentUser?.id) {
+        writeSwrCache(currentUser.id, { lastActiveTab: tab });
+      }
+    },
+    [currentUser?.id]
+  );
+
+  const openUserProfile = useCallback(
+    (uid: string) => {
+      if (uid === currentUser?.id) {
+        setOverlayView('profile');
+      } else {
+        setViewedUserId(uid);
+        setOverlayView('userProfile');
+      }
+    },
+    [currentUser?.id]
+  );
 
   const settings = useMemo(
     () => mergeSettings(currentUser?.settings),
@@ -335,7 +485,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [settings.appearance.theme, settings.appearance.textSize]);
 
-  // Apply default Library view once on initial profile load
   useEffect(() => {
     if (currentUser && !appliedDefaultsRef.current) {
       appliedDefaultsRef.current = true;
@@ -351,6 +500,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setNeedsOnboarding(false);
         setCurrentUser(null);
         setDataHydrated(false);
+        clearSwrCacheForUid(fbUser.uid);
         return;
       }
 
@@ -359,14 +509,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const snap = await getDoc(doc(db, 'users', fbUser.uid));
         if (snap.exists()) {
           const data = snap.data() as Omit<UserProfile, 'id'>;
-          setCurrentUser({
+          const profile: UserProfile = {
             ...data,
             id: fbUser.uid,
+            isPrivateProfile: data.isPrivateProfile ?? data.settings?.privacy?.isPrivateProfile ?? false,
             settings: mergeSettings(data.settings),
-          });
+          };
+          setCurrentUser(profile);
+          writeSwrCache(fbUser.uid, { userProfile: profile });
           setNeedsOnboarding(false);
+
+          // Ensure E2EE identity keypair in IndexedDB + public key published in Firestore
+          try {
+            const { identity, needsRestorePrompt } = await ensureE2eeIdentity(fbUser.uid, {
+              existingPublic: data.e2ee,
+            });
+            setE2eeIdentity(identity);
+            if (needsRestorePrompt) {
+              setE2eeBackupMode('restore');
+              setE2eeBackupModalOpen(true);
+            }
+          } catch {
+            // Non-blocking fallback
+          }
         } else {
           setCurrentUser(null);
+          clearSwrCacheForUid(fbUser.uid);
           setNeedsOnboarding(true);
         }
       } catch (err) {
@@ -376,36 +544,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [showToast]
   );
 
-  // Auth state listener with mandatory email verification gate
+  // Auth listener (non-blocking if cached session exists!)
   useEffect(() => {
     if (!auth || !db) {
       setAuthReady(true);
+      setIsSyncing(false);
       return;
     }
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       setFirebaseUser(fbUser);
       if (!fbUser) {
+        clearSwrCacheForUid(getLastSignedInUid());
         setCurrentUser(null);
+        setE2eeIdentity(null);
         setNeedsEmailVerification(false);
         setNeedsOnboarding(false);
         setDataHydrated(false);
         setRawUsers([]);
         setFriendRequests([]);
         setMyShelves([]);
+        setLibraryRooms([]);
         setSyncGroups([]);
         setOpenLibraries([]);
         setPublicPosts([]);
+        setFriendPosts([]);
+        setSpecificPosts([]);
         setMyPosts([]);
         setRawChats([]);
-        setActiveMessages({});
+        setRawActiveMessages({});
+        setDecryptedActiveMessages({});
         setActiveChatId(null);
         setOverlayView('none');
         appliedDefaultsRef.current = false;
         setAuthReady(true);
+        setIsSyncing(false);
         return;
       }
+      setIsSyncing(true);
       await loadUserProfile(fbUser);
       setAuthReady(true);
+      setIsSyncing(false);
     });
     return () => unsub();
   }, [loadUserProfile]);
@@ -416,9 +594,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [loadUserProfile]);
 
   const completeOnboarding = useCallback(
-    (profile: UserProfile) => {
-      setCurrentUser({ ...profile, settings: mergeSettings(profile.settings) });
+    async (profile: UserProfile) => {
+      const merged: UserProfile = {
+        ...profile,
+        isPrivateProfile: profile.isPrivateProfile ?? false,
+        settings: mergeSettings(profile.settings),
+      };
+      setCurrentUser(merged);
+      writeSwrCache(merged.id, { userProfile: merged });
       setNeedsOnboarding(false);
+      try {
+        const { identity } = await ensureE2eeIdentity(merged.id);
+        setE2eeIdentity(identity);
+      } catch {
+        // Ignore
+      }
       showToast(`Welcome to Morsiv, @${profile.username}!`);
     },
     [showToast]
@@ -426,7 +616,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const signOut = useCallback(async () => {
     if (!auth) return;
+    const prevUid = currentUser?.id ?? getLastSignedInUid();
     try {
+      callCtrlRef.current?.cleanup();
+      callCtrlRef.current = null;
+      stopRingtoneRef.current?.();
+      stopRingtoneRef.current = null;
+      setCallSession(null);
+      setIncomingCall(null);
+      clearSwrCacheForUid(prevUid);
       if (Capacitor.isNativePlatform()) {
         await FirebaseAuthentication.signOut().catch(() => {});
       }
@@ -435,23 +633,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch (err) {
       showToast(formatFirebaseError(err), 'slate');
     }
-  }, [showToast]);
+  }, [currentUser?.id, showToast]);
 
   const deleteAccount = useCallback(async () => {
     if (!auth || !db || !auth.currentUser) return;
     const uid = auth.currentUser.uid;
     const handle = currentUser?.username;
     try {
-      // Attempt deleting auth user first or clean Firestore profile safely
       if (handle) {
         await deleteDoc(doc(db, 'usernames', handle)).catch(() => {});
       }
       await deleteDoc(doc(db, 'users', uid)).catch(() => {});
       await deleteUser(auth.currentUser);
+      await idbDeleteIdentity(uid);
+      clearSwrCacheForUid(uid);
       if (Capacitor.isNativePlatform()) {
         await FirebaseAuthentication.signOut().catch(() => {});
       }
       setCurrentUser(null);
+      setE2eeIdentity(null);
       setNeedsOnboarding(false);
       setOverlayView('none');
       showToast('Account deleted permanently', 'slate');
@@ -461,33 +661,53 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [currentUser?.username, showToast]);
 
-  // Real-time Firestore listeners (single-field queries ONLY — zero composite indexes)
+  const triggerRefresh = useCallback(() => {
+    setIsSyncing(true);
+    window.setTimeout(() => setIsSyncing(false), 650);
+  }, []);
+
+  // Load local E2EE identity immediately if we already have cached userProfile
   useEffect(() => {
-    if (!db || !currentUser) return;
+    if (!currentUser?.id || e2eeIdentity) return;
+    void getLocalE2eeIdentity(currentUser.id).then((local) => {
+      if (local) setE2eeIdentity(local);
+    });
+  }, [currentUser?.id, e2eeIdentity]);
+
+  // Real-time Firestore listeners (zero composite indexes!)
+  useEffect(() => {
+    if (!db || !currentUser?.id) return;
     const uid = currentUser.id;
     const readyFlags = new Set<string>();
     const markReady = (key: string) => {
       readyFlags.add(key);
-      if (readyFlags.size >= 4) setDataHydrated(true);
+      if (readyFlags.size >= 4) {
+        setDataHydrated(true);
+        setIsSyncing(false);
+      }
     };
 
     const unsubs: Array<() => void> = [];
 
-    // 0. Live current user profile doc (keeps settings/bio/avatar synced across devices)
+    // 0. Live current user profile
     unsubs.push(
       onSnapshot(
         doc(db, 'users', uid),
         (snap) => {
           if (snap.exists()) {
             const data = snap.data() as Omit<UserProfile, 'id'>;
-            setCurrentUser({
+            const merged: UserProfile = {
               ...data,
               id: uid,
+              isPrivateProfile:
+                data.isPrivateProfile ?? data.settings?.privacy?.isPrivateProfile ?? false,
               settings: mergeSettings(data.settings),
-            });
+            };
+            setCurrentUser(merged);
+            writeSwrCache(uid, { userProfile: merged });
           }
         },
-        (err) => showToast(formatFirebaseError(err), 'slate')
+        () => {}
       )
     );
 
@@ -500,6 +720,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             .map((d) => ({ id: d.id, ...(d.data() as Omit<UserProfile, 'id'>) }))
             .filter((u) => u.id !== uid);
           setRawUsers(list);
+          writeSwrCache(uid, { friends: list.slice(0, 60) });
           markReady('users');
         },
         () => markReady('users')
@@ -521,7 +742,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       )
     );
 
-    // 3. My Personal Shelves
+    // 3. 3D Library Rooms under `users/{uid}/libraryRooms`
+    unsubs.push(
+      onSnapshot(
+        roomsCollection(uid),
+        (snap) => {
+          const list = snap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as Omit<LibraryRoom, 'id'>) }))
+            .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+          setLibraryRooms(list);
+          writeSwrCache(uid, { libraryRooms: list });
+          markReady('rooms');
+        },
+        () => markReady('rooms')
+      )
+    );
+
+    // 4. Legacy 2D Shelves
     unsubs.push(
       onSnapshot(
         query(collection(db, 'shelves'), where('ownerId', '==', uid)),
@@ -530,13 +767,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             .map((d) => ({ id: d.id, ...(d.data() as Omit<Shelf, 'id'>) }))
             .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
           setMyShelves(list);
-          markReady('shelves');
         },
-        () => markReady('shelves')
+        () => {}
       )
     );
 
-    // 4. Multi-person Sync Groups containing me
+    // 5. Sync Groups
     unsubs.push(
       onSnapshot(
         query(collection(db, 'syncGroups'), where('memberIds', 'array-contains', uid)),
@@ -550,7 +786,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       )
     );
 
-    // 5. Open Libraries
+    // 6. Open Libraries
     unsubs.push(
       onSnapshot(
         collection(db, 'openLibraries'),
@@ -564,54 +800,52 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       )
     );
 
-    // 6. Feed Posts (public + own private, merged client-side)
+    // 7. Feed Posts: public, friends, specific (allowedUids), and own
+    const mapPost = (d: { id: string; data: () => Record<string, unknown> }): FeedPost => {
+      const data = d.data() as Omit<FeedPost, 'id' | 'likedByMe'>;
+      const likedBy = Array.isArray(data.likedBy) ? data.likedBy : [];
+      return {
+        ...data,
+        id: d.id,
+        likedBy,
+        likes: likedBy.length,
+        likedByMe: likedBy.includes(uid),
+        comments: Array.isArray(data.comments) ? data.comments : [],
+        allowedUids: Array.isArray(data.allowedUids) ? data.allowedUids : [],
+        hashtags: Array.isArray(data.hashtags) ? data.hashtags : [],
+      };
+    };
+
     unsubs.push(
       onSnapshot(
         query(collection(db, 'posts'), where('visibility', '==', 'public')),
-        (snap) => {
-          setPublicPosts(
-            snap.docs.map((d) => {
-              const data = d.data() as Omit<FeedPost, 'id' | 'likedByMe'>;
-              const likedBy = Array.isArray(data.likedBy) ? data.likedBy : [];
-              return {
-                ...data,
-                id: d.id,
-                likedBy,
-                likes: likedBy.length,
-                likedByMe: likedBy.includes(uid),
-                comments: Array.isArray(data.comments) ? data.comments : [],
-              };
-            })
-          );
-        },
+        (snap) => setPublicPosts(snap.docs.map(mapPost)),
         () => {}
       )
     );
-
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'posts'), where('visibility', '==', 'friends')),
+        (snap) => setFriendPosts(snap.docs.map(mapPost)),
+        () => {}
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'posts'), where('allowedUids', 'array-contains', uid)),
+        (snap) => setSpecificPosts(snap.docs.map(mapPost)),
+        () => {}
+      )
+    );
     unsubs.push(
       onSnapshot(
         query(collection(db, 'posts'), where('authorId', '==', uid)),
-        (snap) => {
-          setMyPosts(
-            snap.docs.map((d) => {
-              const data = d.data() as Omit<FeedPost, 'id' | 'likedByMe'>;
-              const likedBy = Array.isArray(data.likedBy) ? data.likedBy : [];
-              return {
-                ...data,
-                id: d.id,
-                likedBy,
-                likes: likedBy.length,
-                likedByMe: likedBy.includes(uid),
-                comments: Array.isArray(data.comments) ? data.comments : [],
-              };
-            })
-          );
-        },
+        (snap) => setMyPosts(snap.docs.map(mapPost)),
         () => {}
       )
     );
 
-    // 7. Chats involving me
+    // 8. Chats involving me
     unsubs.push(
       onSnapshot(
         query(collection(db, 'chats'), where('memberIds', 'array-contains', uid)),
@@ -630,7 +864,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       )
     );
 
-    // 8. Global Live Co-Scroll Room
+    // 9. Global Live Co-Scroll Room
     unsubs.push(
       onSnapshot(
         doc(db, 'coscrollRooms', 'global'),
@@ -653,6 +887,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             voiceOn: data.voiceOn ?? true,
             muted: !(data.voiceOn ?? true),
             activeIndex: data.activeIndex ?? 0,
+            postId: data.postId ?? null,
             participantIds: data.participantIds ?? [],
             liveMessages: freshMessages,
           });
@@ -661,15 +896,54 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       )
     );
 
-    const safetyTimeout = window.setTimeout(() => setDataHydrated(true), 2500);
+    // 10. Global Incoming WebRTC Calls listener (ignoring stale > 60s calls)
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'calls'), where('calleeId', '==', uid)),
+        (snap) => {
+          const now = Date.now();
+          const ringing = snap.docs
+            .map((d) => d.data() as CallDoc)
+            .filter((c) => c.status === 'ringing' && now - (c.createdAt ?? 0) < 60000)
+            .sort((a, b) => b.createdAt - a.createdAt)[0];
+
+          if (ringing && !callCtrlRef.current) {
+            setIncomingCall(ringing);
+          } else if (!ringing) {
+            setIncomingCall(null);
+          }
+        },
+        () => {}
+      )
+    );
+
+    const safetyTimeout = window.setTimeout(() => {
+      setDataHydrated(true);
+      setIsSyncing(false);
+    }, 2500);
 
     return () => {
       window.clearTimeout(safetyTimeout);
       unsubs.forEach((u) => u());
     };
-  }, [currentUser?.id, showToast]);
+  }, [currentUser?.id]);
 
-  // Real-time messages listener for the active open chat
+  // Play / stop gentle ringtone for incoming calls
+  useEffect(() => {
+    if (incomingCall && !callSession) {
+      stopRingtoneRef.current?.();
+      stopRingtoneRef.current = startWebAudioRingtone();
+    } else {
+      stopRingtoneRef.current?.();
+      stopRingtoneRef.current = null;
+    }
+    return () => {
+      stopRingtoneRef.current?.();
+      stopRingtoneRef.current = null;
+    };
+  }, [incomingCall, callSession]);
+
+  // Real-time messages listener for active open chat
   useEffect(() => {
     if (!db || !activeChatId || !currentUser) return;
     const unsub = onSnapshot(
@@ -678,14 +952,101 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const msgs = snap.docs
           .map((d) => ({ id: d.id, ...(d.data() as Omit<ChatMessage, 'id'>) }))
           .sort((a, b) => (a.createdAtMs ?? 0) - (b.createdAtMs ?? 0));
-        setActiveMessages((prev) => ({ ...prev, [activeChatId]: msgs }));
+        setRawActiveMessages((prev) => ({ ...prev, [activeChatId]: msgs }));
       },
       (err) => showToast(formatFirebaseError(err), 'slate')
     );
     return () => unsub();
   }, [activeChatId, currentUser, showToast]);
 
-  // Handle deep-link sharing (`/?share=shelf:...` or `/?share=book:...`) after sign-in
+  // Decrypt active chat messages whenever raw messages / peer key / local key updates
+  useEffect(() => {
+    if (!activeChatId || !currentUser) return;
+    const rawList = rawActiveMessages[activeChatId] ?? [];
+    const chat = rawChats.find((c) => c.id === activeChatId);
+    const peerId = chat && !chat.isGroup ? chat.memberIds.find((id) => id !== currentUser.id) : null;
+    const peer = peerId ? rawUsers.find((u) => u.id === peerId) : null;
+    const peerE2ee: UserE2eePublic | undefined = peer?.e2ee;
+
+    let cancelled = false;
+    (async () => {
+      const decrypted = await Promise.all(
+        rawList.map(async (m): Promise<ChatMessage> => {
+          if (m.v === 1 && m.ciphertext && m.iv) {
+            if (!e2eeIdentity || !peerE2ee?.publicKeyJwk) {
+              return {
+                ...m,
+                text: 'Encrypted with a previous security key',
+                e2eeState: 'undecryptable',
+              };
+            }
+            const plain = await decryptChatPayload({
+              chatId: activeChatId,
+              myIdentity: e2eeIdentity,
+              peerE2ee,
+              encrypted: { ciphertext: m.ciphertext, iv: m.iv },
+            });
+            if (!plain) {
+              return {
+                ...m,
+                text: 'Encrypted with a previous security key',
+                e2eeState: 'undecryptable',
+              };
+            }
+            return {
+              ...m,
+              text: plain.text,
+              imageUrl: plain.imageUrl,
+              replyTo: plain.replyTo,
+              e2eeState: 'encrypted',
+            };
+          }
+          // Legacy unencrypted message fallback
+          return { ...m, e2eeState: 'legacy' };
+        })
+      );
+      if (!cancelled) {
+        setDecryptedActiveMessages((prev) => ({ ...prev, [activeChatId]: decrypted }));
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeChatId, rawActiveMessages, rawChats, rawUsers, currentUser, e2eeIdentity]);
+
+  // Decrypt lastMessageEncrypted previews for Chats list
+  useEffect(() => {
+    if (!currentUser || !e2eeIdentity || rawChats.length === 0) return;
+    let cancelled = false;
+    (async () => {
+      const nextMap: Record<string, string> = {};
+      await Promise.all(
+        rawChats.map(async (c) => {
+          if (c.isGroup || !c.lastMessageEncrypted?.ciphertext) return;
+          const peerId = c.memberIds.find((id) => id !== currentUser.id);
+          const peer = rawUsers.find((u) => u.id === peerId);
+          if (!peer?.e2ee?.publicKeyJwk) {
+            nextMap[c.id] = 'Encrypted message';
+            return;
+          }
+          const dec = await decryptChatPayload({
+            chatId: c.id,
+            myIdentity: e2eeIdentity,
+            peerE2ee: peer.e2ee,
+            encrypted: c.lastMessageEncrypted,
+          });
+          nextMap[c.id] = dec ? (dec.imageUrl && !dec.text ? '📷 Encrypted photo' : dec.text) : 'Encrypted with a previous security key';
+        })
+      );
+      if (!cancelled) setDecryptedPreviews(nextMap);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [rawChats, rawUsers, currentUser, e2eeIdentity]);
+
+  // Handle deep-link sharing
   useEffect(() => {
     const target = pendingDeepLinkRef.current;
     if (!target || !db || !currentUser) return;
@@ -693,30 +1054,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     (async () => {
       try {
-        if (target.kind === 'shelf') {
+        if (target.kind === 'user') {
+          openUserProfile(target.id);
+        } else if (target.kind === 'room' && target.ownerUid) {
+          const snap = await getDoc(doc(db!, 'users', target.ownerUid, 'libraryRooms', target.id));
+          if (snap.exists()) {
+            const room = { id: snap.id, ...(snap.data() as Omit<LibraryRoom, 'id'>) };
+            setSharedPreview({ room });
+            setActiveTabState('library');
+          }
+        } else if (target.kind === 'shelf') {
           const snap = await getDoc(doc(db!, 'shelves', target.id));
           if (snap.exists()) {
-            const shelf = { id: snap.id, ...(snap.data() as Omit<Shelf, 'id'>) };
-            setSharedPreview({ shelf });
-            setLibraryScope('mine');
-            setLibraryView('simple');
-            setActiveTab('library');
-            showToast(`Opened shared shelf "${shelf.name}"`);
-          } else {
-            showToast('Shared shelf not found or removed', 'slate');
+            setSharedPreview({ shelf: { id: snap.id, ...(snap.data() as Omit<Shelf, 'id'>) } });
+            setActiveTabState('library');
           }
         } else if (target.kind === 'book' && target.shelfId) {
           const snap = await getDoc(doc(db!, 'shelves', target.shelfId));
           if (snap.exists()) {
             const shelf = { id: snap.id, ...(snap.data() as Omit<Shelf, 'id'>) };
             const item = shelf.items.find((i) => i.id === target.id);
-            if (item) {
-              setSharedPreview({ shelf, item });
-              setActiveTab('library');
-              showToast(`Opened shared book "${item.title}"`);
-            }
-          } else {
-            showToast('Shared item not found', 'slate');
+            setSharedPreview(item ? { shelf, item } : { shelf });
+            setActiveTabState('library');
           }
         }
         window.history.replaceState({}, '', window.location.pathname);
@@ -724,9 +1083,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         showToast(formatFirebaseError(err), 'slate');
       }
     })();
-  }, [currentUser, showToast]);
+  }, [currentUser, openUserProfile, showToast]);
 
-  // Derived friend relationships (excluding blocked users)
   const blockedIds = useMemo(
     () => new Set(currentUser?.blockedUserIds ?? []),
     [currentUser?.blockedUserIds]
@@ -748,6 +1106,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
       return {
         ...u,
+        isPrivateProfile: u.isPrivateProfile ?? u.settings?.privacy?.isPrivateProfile ?? false,
         usernameLower: (u.usernameLower || u.username || '').toLowerCase(),
         fullNameLower: (u.fullNameLower || u.name || '').toLowerCase(),
         isFriend: accepted,
@@ -757,19 +1116,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, [rawUsers, friendRequests, currentUser?.id]);
 
-  // Merge public & own posts, filtering blocked authors
-  const feedPosts: FeedPost[] = useMemo(() => {
-    const map = new Map<string, FeedPost>();
-    [...publicPosts, ...myPosts].forEach((p) => {
-      if (!blockedIds.has(p.authorId)) map.set(p.id, p);
-    });
-    return Array.from(map.values()).sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
-  }, [publicPosts, myPosts, blockedIds]);
+  const approvedFriendIds = useMemo(
+    () => new Set(users.filter((u) => u.isFriend).map((u) => u.id)),
+    [users]
+  );
 
-  // Hydrate chats with active messages and live display info for 1-on-1 chats
+  // Merge posts cleanly enforcing visibility rules
+  const feedPosts: FeedPost[] = useMemo(() => {
+    const uid = currentUser?.id;
+    const map = new Map<string, FeedPost>();
+    [...publicPosts, ...friendPosts, ...specificPosts, ...myPosts].forEach((p) => {
+      if (blockedIds.has(p.authorId)) return;
+      if (p.authorId === uid) {
+        map.set(p.id, p);
+        return;
+      }
+      if (p.visibility === 'public') map.set(p.id, p);
+      else if (p.visibility === 'friends' && approvedFriendIds.has(p.authorId)) map.set(p.id, p);
+      else if (p.visibility === 'specific' && uid && (p.allowedUids ?? []).includes(uid)) {
+        map.set(p.id, p);
+      }
+    });
+    const sorted = Array.from(map.values()).sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
+    return sorted;
+  }, [publicPosts, friendPosts, specificPosts, myPosts, blockedIds, approvedFriendIds, currentUser?.id]);
+
+  // Cache feedPosts silently in SWR cache
+  useEffect(() => {
+    if (currentUser?.id && feedPosts.length > 0) {
+      writeSwrCache(currentUser.id, { feedPosts });
+    }
+  }, [currentUser?.id, feedPosts]);
+
+  // Hydrate chats with decrypted previews & active messages
   const chats: ChatThread[] = useMemo(() => {
     const uid = currentUser?.id;
-    return rawChats.map((c) => {
+    const list = rawChats.map((c) => {
       let name = c.name;
       let handle = c.handle;
       let initial = c.initial;
@@ -800,10 +1182,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         avatarInk,
         photoUrl,
         online,
-        messages: activeMessages[c.id] ?? [],
+        previewText: decryptedPreviews[c.id] ?? c.previewText,
+        messages: decryptedActiveMessages[c.id] ?? [],
       };
     });
-  }, [rawChats, rawUsers, activeMessages, currentUser?.id]);
+    return list;
+  }, [rawChats, rawUsers, decryptedPreviews, decryptedActiveMessages, currentUser?.id]);
+
+  useEffect(() => {
+    if (currentUser?.id && chats.length > 0) {
+      writeSwrCache(currentUser.id, { chats });
+    }
+  }, [currentUser?.id, chats]);
 
   const state: AppState = useMemo(
     () => ({
@@ -811,22 +1201,271 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       users,
       friendRequests,
       myShelves,
+      libraryRooms,
       syncGroups,
       openLibraries,
       feedPosts,
       chats,
       coScroll: coScrollDoc,
     }),
-    [currentUser, users, friendRequests, myShelves, syncGroups, openLibraries, feedPosts, chats, coScrollDoc]
+    [currentUser, users, friendRequests, myShelves, libraryRooms, syncGroups, openLibraries, feedPosts, chats, coScrollDoc]
   );
 
-  // Profile & Settings actions
+  // E2EE Modal Controls
+  const openE2eeBackupModal = useCallback((mode: 'setup' | 'restore') => {
+    setE2eeBackupMode(mode);
+    setE2eeBackupModalOpen(true);
+  }, []);
+  const closeE2eeBackupModal = useCallback(() => setE2eeBackupModalOpen(false), []);
+
+  const restoreE2eeWithPin = useCallback(
+    async (pin: string) => {
+      if (!currentUser) return;
+      const restored = await restoreE2eeFromPinBackup(currentUser.id, pin);
+      setE2eeIdentity(restored);
+      showToast('Encryption keys restored!');
+    },
+    [currentUser, showToast]
+  );
+
+  const resetE2eeKeypair = useCallback(async () => {
+    if (!currentUser) return;
+    const { identity } = await ensureE2eeIdentity(currentUser.id, {
+      forceNewKey: true,
+      existingPublic: currentUser.e2ee,
+    });
+    setE2eeIdentity(identity);
+    showToast('New encryption key generated for this device', 'gold');
+  }, [currentUser, showToast]);
+
+  // WebRTC Calling Controls (getUserMedia called directly inside user tap handler!)
+  const startCall = useCallback(
+    async (peer: UserProfile, type: CallType, chatIdOverride?: string) => {
+      if (!currentUser || !db) return;
+      const chatId = chatIdOverride ?? deterministicPairId(currentUser.id, peer.id);
+      const callId = `call_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+      callCtrlRef.current?.cleanup();
+      const ctrl = new ActiveCallController(callId);
+      callCtrlRef.current = ctrl;
+
+      try {
+        const local = await ctrl.acquireMedia(type);
+        setLocalStream(local);
+        setRemoteStream(null);
+        setCallSession({
+          callId,
+          chatId,
+          direction: 'outgoing',
+          type,
+          status: 'ringing',
+          peerId: peer.id,
+          peerName: peer.name,
+          peerHandle: `@${peer.username}`,
+          peerAvatar: peer.photoUrl,
+          peerInitial: peer.initial,
+          peerAvatarBg: peer.avatarBg,
+          peerAvatarInk: peer.avatarInk,
+          muted: false,
+          cameraOff: type === 'audio',
+          frontCamera: true,
+          speakerOn: true,
+          startedAt: Date.now(),
+        });
+
+        await ctrl.startOutgoing({
+          callDoc: {
+            callId,
+            chatId,
+            type,
+            callerId: currentUser.id,
+            callerName: currentUser.name,
+            callerHandle: `@${currentUser.username}`,
+            callerAvatar: currentUser.photoUrl,
+            calleeId: peer.id,
+            calleeName: peer.name,
+            calleeHandle: `@${peer.username}`,
+            calleeAvatar: peer.photoUrl,
+          },
+          onRemoteTrack: (stream) => setRemoteStream(new MediaStream(stream.getTracks())),
+          onStatusChange: (status) => {
+            setCallSession((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    status,
+                    connectedAt: status === 'connected' ? prev.connectedAt ?? Date.now() : prev.connectedAt,
+                  }
+                : null
+            );
+            if (status === 'ended' || status === 'declined' || status === 'missed') {
+              showToast(
+                status === 'declined'
+                  ? `${peer.name} declined the call`
+                  : status === 'missed'
+                  ? 'No answer'
+                  : 'Call ended',
+                'slate'
+              );
+              window.setTimeout(() => {
+                setCallSession(null);
+                setLocalStream(null);
+                setRemoteStream(null);
+                callCtrlRef.current = null;
+              }, 600);
+            }
+          },
+          onConnectionFailed: (msg) => {
+            showToast(msg, 'slate');
+            setCallSession((prev) => (prev ? { ...prev, error: msg } : null));
+          },
+        });
+      } catch (err) {
+        ctrl.cleanup();
+        callCtrlRef.current = null;
+        setLocalStream(null);
+        setCallSession(null);
+        showToast(
+          (err as Error).name === 'NotAllowedError'
+            ? 'Camera/Microphone permission denied. Enable it in Android Settings.'
+            : formatFirebaseError(err),
+          'gold'
+        );
+      }
+    },
+    [currentUser, showToast]
+  );
+
+  const acceptCall = useCallback(async () => {
+    if (!incomingCall || !currentUser) return;
+    const callDoc = incomingCall;
+    setIncomingCall(null);
+    stopRingtoneRef.current?.();
+
+    const ctrl = new ActiveCallController(callDoc.callId);
+    callCtrlRef.current = ctrl;
+
+    try {
+      const local = await ctrl.acquireMedia(callDoc.type);
+      setLocalStream(local);
+      setRemoteStream(null);
+      setCallSession({
+        callId: callDoc.callId,
+        chatId: callDoc.chatId,
+        direction: 'incoming',
+        type: callDoc.type,
+        status: 'connected',
+        peerId: callDoc.callerId,
+        peerName: callDoc.callerName,
+        peerHandle: callDoc.callerHandle ?? '',
+        peerAvatar: callDoc.callerAvatar,
+        peerInitial: callDoc.callerName.charAt(0).toUpperCase() || 'M',
+        peerAvatarBg: '#E6F6F6',
+        peerAvatarInk: '#0B6362',
+        muted: false,
+        cameraOff: callDoc.type === 'audio',
+        frontCamera: true,
+        speakerOn: true,
+        startedAt: Date.now(),
+        connectedAt: Date.now(),
+      });
+
+      await ctrl.acceptIncoming({
+        callDoc,
+        onRemoteTrack: (stream) => setRemoteStream(new MediaStream(stream.getTracks())),
+        onStatusChange: (status) => {
+          setCallSession((prev) => (prev ? { ...prev, status } : null));
+          if (status === 'ended' || status === 'declined' || status === 'missed') {
+            showToast('Call ended', 'slate');
+            window.setTimeout(() => {
+              setCallSession(null);
+              setLocalStream(null);
+              setRemoteStream(null);
+              callCtrlRef.current = null;
+            }, 400);
+          }
+        },
+        onConnectionFailed: (msg) => showToast(msg, 'slate'),
+      });
+    } catch (err) {
+      ctrl.cleanup();
+      callCtrlRef.current = null;
+      setLocalStream(null);
+      setCallSession(null);
+      showToast(
+        (err as Error).name === 'NotAllowedError'
+          ? 'Camera/Microphone permission denied. Enable it in Android Settings.'
+          : formatFirebaseError(err),
+        'gold'
+      );
+    }
+  }, [incomingCall, currentUser, showToast]);
+
+  const declineCall = useCallback(async () => {
+    if (!incomingCall) return;
+    const id = incomingCall.callId;
+    setIncomingCall(null);
+    stopRingtoneRef.current?.();
+    await declineIncomingCall(id);
+  }, [incomingCall]);
+
+  const endCall = useCallback(async () => {
+    const ctrl = callCtrlRef.current;
+    callCtrlRef.current = null;
+    if (ctrl) await ctrl.hangUp('ended');
+    setCallSession(null);
+    setLocalStream(null);
+    setRemoteStream(null);
+    showToast('Call ended', 'slate');
+  }, [showToast]);
+
+  const toggleCallMute = useCallback(() => {
+    setCallSession((prev) => {
+      if (!prev) return null;
+      const nextMuted = !prev.muted;
+      callCtrlRef.current?.toggleMute(nextMuted);
+      return { ...prev, muted: nextMuted };
+    });
+  }, []);
+
+  const toggleCallCamera = useCallback(() => {
+    setCallSession((prev) => {
+      if (!prev) return null;
+      const nextOff = !prev.cameraOff;
+      callCtrlRef.current?.toggleCamera(nextOff);
+      return { ...prev, cameraOff: nextOff };
+    });
+  }, []);
+
+  const flipCallCamera = useCallback(async () => {
+    if (!callSession || !callCtrlRef.current) return;
+    const nextFront = !callSession.frontCamera;
+    try {
+      await callCtrlRef.current.flipCamera(nextFront);
+      setCallSession((prev) => (prev ? { ...prev, frontCamera: nextFront } : null));
+    } catch {
+      showToast('Could not switch camera', 'slate');
+    }
+  }, [callSession, showToast]);
+
+  // Profile & Settings
   const updateSettings = useCallback(
     async (next: UserSettings) => {
       if (!db || !currentUser) return;
-      setCurrentUser((prev) => (prev ? { ...prev, settings: next } : prev));
+      setCurrentUser((prev) =>
+        prev
+          ? {
+              ...prev,
+              isPrivateProfile: next.privacy.isPrivateProfile,
+              settings: next,
+            }
+          : prev
+      );
       try {
-        await updateDoc(doc(db, 'users', currentUser.id), { settings: next });
+        await updateDoc(doc(db, 'users', currentUser.id), {
+          settings: next,
+          isPrivateProfile: next.privacy.isPrivateProfile,
+        });
       } catch (err) {
         showToast(formatFirebaseError(err), 'slate');
       }
@@ -866,30 +1505,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             city: city.trim().slice(0, 60),
             dob: dob.trim(),
           };
-          if (removePhoto) {
-            payload.photoUrl = '';
-          } else if (photoUrl !== undefined) {
-            payload.photoUrl = photoUrl;
-          }
+          if (removePhoto) payload.photoUrl = '';
+          else if (photoUrl !== undefined) payload.photoUrl = photoUrl;
           tx.update(userRef, payload);
         });
-
-        setCurrentUser((prev) =>
-          prev
-            ? {
-                ...prev,
-                name: cleanName,
-                fullNameLower: cleanName.toLowerCase(),
-                username: cleanUsername,
-                usernameLower: cleanUsername,
-                initial,
-                bio: bio.trim().slice(0, 160),
-                city: city.trim().slice(0, 60),
-                dob: dob.trim(),
-                photoUrl: removePhoto ? '' : photoUrl ?? prev.photoUrl,
-              }
-            : prev
-        );
         showToast('Profile saved!');
       } catch (err) {
         showToast(formatFirebaseError(err), 'slate');
@@ -903,9 +1522,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     async (uid: string) => {
       if (!db || !currentUser || uid === currentUser.id) return;
       try {
-        await updateDoc(doc(db, 'users', currentUser.id), {
-          blockedUserIds: arrayUnion(uid),
-        });
+        await updateDoc(doc(db, 'users', currentUser.id), { blockedUserIds: arrayUnion(uid) });
         showToast('User blocked', 'slate');
       } catch (err) {
         showToast(formatFirebaseError(err), 'slate');
@@ -918,9 +1535,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     async (uid: string) => {
       if (!db || !currentUser) return;
       try {
-        await updateDoc(doc(db, 'users', currentUser.id), {
-          blockedUserIds: arrayRemove(uid),
-        });
+        await updateDoc(doc(db, 'users', currentUser.id), { blockedUserIds: arrayRemove(uid) });
         showToast('User unblocked');
       } catch (err) {
         showToast(formatFirebaseError(err), 'slate');
@@ -931,7 +1546,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const clearLocalCache = useCallback(() => {
     try {
-      window.localStorage.clear();
+      const uid = currentUser?.id;
+      if (uid) clearSwrCacheForUid(uid);
       if ('caches' in window) {
         void caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k))));
       }
@@ -939,41 +1555,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {
       showToast('Could not clear local cache', 'slate');
     }
-  }, [showToast]);
+  }, [currentUser?.id, showToast]);
 
-  // Calling overlay
-  const startCall: AppContextValue['startCall'] = useCallback((opts) => {
-    setCallSession({
-      active: true,
-      chatId: opts.chatId,
-      participantName: opts.name,
-      participantHandle: opts.handle,
-      initial: opts.initial,
-      avatarBg: opts.avatarBg,
-      avatarInk: opts.avatarInk,
-      photoUrl: opts.photoUrl,
-      mode: opts.mode,
-      memberCount: opts.memberCount ?? 2,
-      muted: false,
-      speakerOn: true,
-      cameraOff: opts.mode === 'voice',
-      frontCamera: true,
-      startedAt: Date.now(),
-    });
-  }, []);
-
-  const updateCall = useCallback((patch: Partial<CallSession>) => {
-    setCallSession((prev) => (prev ? { ...prev, ...patch } : prev));
-  }, []);
-
-  const endCall = useCallback(() => {
-    setCallSession(null);
-    showToast('Call ended', 'slate');
-  }, [showToast]);
-
-  // Feed & Co-Scroll Actions
+  // Feed & Co-Scroll Actions (with optimistic likes!)
   const createFeedPost: AppContextValue['createFeedPost'] = useCallback(
-    async ({ caption, mediaType, imageUrl, videoUrl, visibility, location, suggestedBookTitle }) => {
+    async ({ caption, mediaType, imageUrl, videoUrl, visibility, allowedUids, location, suggestedBookTitle }) => {
       if (!db || !currentUser) return;
       const now = Date.now();
       try {
@@ -989,8 +1575,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           imageUrl,
           ...(videoUrl ? { videoUrl } : {}),
           caption: caption.trim(),
+          hashtags: extractHashtags(caption),
           ...(location?.trim() ? { location: location.trim() } : {}),
           visibility,
+          allowedUids: visibility === 'specific' ? Array.from(new Set(allowedUids ?? [])) : [],
           likes: 0,
           likedBy: [],
           comments: [],
@@ -998,13 +1586,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           suggestedBookTitle: suggestedBookTitle?.trim() || caption.trim().slice(0, 14) || 'Saved',
           createdAtMs: now,
         });
-        showToast(visibility === 'private' ? 'Private post published' : 'Public post published!');
+        void hapticSuccess();
+        showToast('Published!');
       } catch (err) {
         showToast(formatFirebaseError(err), 'slate');
         throw err;
       }
     },
     [currentUser, myShelves, showToast]
+  );
+
+  const updatePostAudience = useCallback(
+    async (postId: string, visibility: Visibility, allowedUids?: string[]) => {
+      if (!db) return;
+      try {
+        await updateDoc(doc(db, 'posts', postId), {
+          visibility,
+          allowedUids: visibility === 'specific' ? Array.from(new Set(allowedUids ?? [])) : [],
+        });
+        showToast('Audience updated');
+      } catch (err) {
+        showToast(formatFirebaseError(err), 'slate');
+      }
+    },
+    [showToast]
   );
 
   const deleteFeedPost = useCallback(
@@ -1025,11 +1630,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!db || !currentUser) return;
       const target = feedPosts.find((p) => p.id === postId);
       if (!target) return;
+      void hapticLight();
+
+      // Optimistic local toggle
+      const patchArr = (list: FeedPost[]) =>
+        list.map((p) => {
+          if (p.id !== postId) return p;
+          const nextLiked = !p.likedByMe;
+          const nextLikedBy = nextLiked
+            ? Array.from(new Set([...p.likedBy, currentUser.id]))
+            : p.likedBy.filter((x) => x !== currentUser.id);
+          return { ...p, likedByMe: nextLiked, likedBy: nextLikedBy, likes: nextLikedBy.length };
+        });
+      setPublicPosts(patchArr);
+      setFriendPosts(patchArr);
+      setSpecificPosts(patchArr);
+      setMyPosts(patchArr);
+
       try {
         await updateDoc(doc(db, 'posts', postId), {
           likedBy: target.likedByMe ? arrayRemove(currentUser.id) : arrayUnion(currentUser.id),
         });
       } catch (err) {
+        // Rollback on failure
+        setPublicPosts(patchArr);
+        setFriendPosts(patchArr);
+        setSpecificPosts(patchArr);
+        setMyPosts(patchArr);
         showToast(formatFirebaseError(err), 'slate');
       }
     },
@@ -1051,9 +1678,78 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         timestamp: nowTimeLabel(),
       };
       try {
-        await updateDoc(doc(db, 'posts', postId), {
-          comments: arrayUnion(newComment),
+        await updateDoc(doc(db, 'posts', postId), { comments: arrayUnion(newComment) });
+      } catch (err) {
+        showToast(formatFirebaseError(err), 'slate');
+      }
+    },
+    [currentUser, showToast]
+  );
+
+  const startPostSyncSession: AppContextValue['startPostSyncSession'] = useCallback(
+    async ({ post, targetUserIds, duration }) => {
+      if (!db || !currentUser || targetUserIds.length === 0) return;
+      const uniqueMembers = Array.from(new Set([currentUser.id, ...targetUserIds]));
+      const now = Date.now();
+      try {
+        await addDoc(collection(db, 'syncGroups'), {
+          name: `Sync: ${post.suggestedBookTitle || post.caption.slice(0, 16)}`,
+          handle: `@${post.authorUsername}`,
+          ownerId: currentUser.id,
+          memberIds: uniqueMembers,
+          duration,
+          permission: 'Co-Edit',
+          paused: false,
+          postId: post.id,
+          updatedAt: `${uniqueMembers.length} people • ${duration}`,
+          updatedAtMs: now,
+          shelves: [
+            {
+              id: `sync-shelf-${now}`,
+              name: 'Synced Post',
+              plaqueSubtitle: duration,
+              ownerId: currentUser.id,
+              isShared: true,
+              items: [
+                {
+                  id: `item-${post.id}`,
+                  title: post.suggestedBookTitle || 'Synced',
+                  fullTitle: post.caption,
+                  mediaType: post.mediaType,
+                  thumbnail: post.imageUrl,
+                  spineColor: '#0EA5A4',
+                  ribbonColor: '#FDE047',
+                  authorUsername: post.authorUsername,
+                  note: post.caption,
+                  createdAt: 'Just now',
+                  visibility: post.visibility,
+                  sourcePostId: post.id,
+                },
+              ],
+            },
+          ],
         });
+
+        if (duration === 'Live Co-Scroll') {
+          await setDoc(
+            doc(db, 'coscrollRooms', 'global'),
+            {
+              active: true,
+              driverUid: currentUser.id,
+              driverName: currentUser.name,
+              postId: post.id,
+              participantIds: arrayUnion(...uniqueMembers),
+              updatedAtMs: now,
+            },
+            { merge: true }
+          );
+        }
+        void hapticSuccess();
+        showToast(
+          duration === 'Live Co-Scroll'
+            ? `Started Live Co-Scroll with ${targetUserIds.length} ${targetUserIds.length === 1 ? 'friend' : 'friends'}!`
+            : `Synced for ${duration}!`
+        );
       } catch (err) {
         showToast(formatFirebaseError(err), 'slate');
       }
@@ -1104,21 +1800,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!db || !currentUser) return;
       setCoScrollDoc((prev) => ({ ...prev, activeIndex: idx }));
       if (!coScrollDoc.driverUid || coScrollDoc.driverUid === currentUser.id) {
-        try {
-          await setDoc(
-            doc(db, 'coscrollRooms', 'global'),
-            {
-              activeIndex: idx,
-              driverUid: currentUser.id,
-              driverName: currentUser.name,
-              participantIds: arrayUnion(currentUser.id),
-              updatedAtMs: Date.now(),
-            },
-            { merge: true }
-          );
-        } catch {
-          // Non-critical live scroll sync write
-        }
+        await setDoc(
+          doc(db, 'coscrollRooms', 'global'),
+          {
+            activeIndex: idx,
+            driverUid: currentUser.id,
+            driverName: currentUser.name,
+            participantIds: arrayUnion(currentUser.id),
+            updatedAtMs: Date.now(),
+          },
+          { merge: true }
+        ).catch(() => {});
       }
     },
     [currentUser, coScrollDoc.driverUid]
@@ -1135,12 +1827,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         color: '#0EA5A4',
         createdAtMs: Date.now(),
       };
-      const next = [...coScrollDoc.liveMessages.slice(-3), msg];
       try {
         await setDoc(
           doc(db, 'coscrollRooms', 'global'),
           {
-            liveMessages: next,
+            liveMessages: [...coScrollDoc.liveMessages.slice(-3), msg],
             participantIds: arrayUnion(currentUser.id),
             updatedAtMs: Date.now(),
           },
@@ -1153,7 +1844,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [currentUser, coScrollDoc.liveMessages, showToast]
   );
 
-  // Friends & Requests (deterministic pair ID prevents duplicate requests)
+  // Friends & Requests
   const ensureDirectChat = useCallback(
     async (peerId: string) => {
       if (!db || !currentUser) return '';
@@ -1173,7 +1864,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             memberIds: [currentUser.id, peerId].sort(),
             online: peer?.online ?? false,
             folder: 'Friends',
-            previewText: 'Start a conversation',
+            previewText: 'End-to-end encrypted chat',
             previewType: 'text',
             updatedAtMs: Date.now(),
           },
@@ -1191,11 +1882,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const id = deterministicPairId(currentUser.id, toUser.id);
       const existing = friendRequests.find((r) => r.id === id);
       if (existing) {
-        if (existing.status === 'accepted') {
-          showToast(`Already friends with @${toUser.username}`, 'slate');
-        } else {
-          showToast('Friend request already pending', 'slate');
-        }
+        showToast(
+          existing.status === 'accepted'
+            ? `Already contacts with @${toUser.username}`
+            : 'Request already pending',
+          'slate'
+        );
         return;
       }
       try {
@@ -1213,12 +1905,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...(currentUser.photoUrl ? { fromPhotoUrl: currentUser.photoUrl } : {}),
           createdAt: Date.now(),
         });
-        showToast(`Friend request sent to @${toUser.username}`);
+        showToast(`Request sent to @${toUser.username}`);
       } catch (err) {
         showToast(formatFirebaseError(err), 'slate');
       }
     },
     [currentUser, friendRequests, showToast]
+  );
+
+  const cancelFriendRequest = useCallback(
+    async (toUserId: string) => {
+      if (!db || !currentUser) return;
+      try {
+        await deleteDoc(doc(db, 'friendRequests', deterministicPairId(currentUser.id, toUserId)));
+        showToast('Request canceled', 'slate');
+      } catch (err) {
+        showToast(formatFirebaseError(err), 'slate');
+      }
+    },
+    [currentUser, showToast]
   );
 
   const acceptFriendRequest = useCallback(
@@ -1230,7 +1935,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (req) {
           await ensureDirectChat(req.fromUid === currentUser?.id ? req.toUid : req.fromUid);
         }
-        showToast('Friend request accepted!');
+        void hapticSuccess();
+        showToast('Contact request accepted!');
       } catch (err) {
         showToast(formatFirebaseError(err), 'slate');
       }
@@ -1256,7 +1962,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!db || !currentUser) return;
       try {
         await deleteDoc(doc(db, 'friendRequests', deterministicPairId(currentUser.id, userId)));
-        showToast('Friend removed', 'slate');
+        showToast('Contact removed', 'slate');
       } catch (err) {
         showToast(formatFirebaseError(err), 'slate');
       }
@@ -1264,7 +1970,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [currentUser, showToast]
   );
 
-  // Chats (deterministic ID `[uidA, uidB].sort().join('_')`)
   const openOrCreateDirectChat = useCallback(
     async (userId: string) => {
       if (!db || !currentUser) return;
@@ -1279,7 +1984,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         showToast(formatFirebaseError(err), 'slate');
       }
     },
-    [currentUser, ensureDirectChat, showToast]
+    [currentUser, ensureDirectChat, setActiveTab, showToast]
   );
 
   const createGroupChat = useCallback(
@@ -1309,37 +2014,109 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         showToast(formatFirebaseError(err), 'slate');
       }
     },
-    [currentUser, showToast]
+    [currentUser, setActiveTab, showToast]
   );
 
+  // End-to-End Encrypted Send Message (NEVER writes plaintext text or imageUrl for 1-on-1 E2EE)
   const sendMessage = useCallback(
-    async (chatId: string, text: string): Promise<boolean> => {
+    async (chatId: string, text: string, imageUrl?: string): Promise<boolean> => {
       if (!db || !currentUser) return false;
       const clean = text.trim();
-      if (!clean) return false;
+      if (!clean && !imageUrl) return false;
       const now = Date.now();
+      const chat = rawChats.find((c) => c.id === chatId);
+      const isDirect = chat ? !chat.isGroup : true;
+      const peerId = isDirect
+        ? (chat?.memberIds ?? chatId.split('_')).find((id) => id !== currentUser.id)
+        : null;
+      const peer = peerId ? rawUsers.find((u) => u.id === peerId) : null;
+
+      void hapticLight();
+
+      // Optimistic local message bubble
+      const tempId = `opt_${now}`;
+      const optMsg: ChatMessage = {
+        id: tempId,
+        senderId: currentUser.id,
+        senderName: currentUser.name,
+        text: clean,
+        ...(imageUrl ? { imageUrl } : {}),
+        timestamp: nowTimeLabel(),
+        createdAtMs: now,
+        status: 'sending',
+        e2eeState: peer?.e2ee?.publicKeyJwk ? 'encrypted' : 'pending_peer_key',
+      };
+      setDecryptedActiveMessages((prev) => ({
+        ...prev,
+        [chatId]: [...(prev[chatId] ?? []), optMsg],
+      }));
+
       try {
-        await addDoc(collection(db, 'chats', chatId, 'messages'), {
-          senderId: currentUser.id,
-          senderName: currentUser.name,
-          text: clean,
-          timestamp: nowTimeLabel(),
-          createdAtMs: now,
-          status: 'read',
-        });
-        await updateDoc(doc(db, 'chats', chatId), {
-          previewText: clean,
-          previewType: 'text',
-          isRead: true,
-          updatedAtMs: now,
-        });
+        if (isDirect) {
+          if (!peer?.e2ee?.publicKeyJwk || !e2eeIdentity) {
+            showToast(
+              `Waiting for @${peer?.username ?? 'contact'} to update Morsiv to enable end-to-end encryption`,
+              'gold'
+            );
+            setDecryptedActiveMessages((prev) => ({
+              ...prev,
+              [chatId]: (prev[chatId] ?? []).filter((m) => m.id !== tempId),
+            }));
+            return false;
+          }
+
+          const encrypted: EncryptedPayload = await encryptChatPayload({
+            chatId,
+            senderId: currentUser.id,
+            myIdentity: e2eeIdentity,
+            peerE2ee: peer.e2ee,
+            payload: { text: clean, ...(imageUrl ? { imageUrl } : {}), sentAt: now },
+          });
+
+          await addDoc(collection(db, 'chats', chatId, 'messages'), {
+            ...encrypted,
+            senderName: currentUser.name,
+            timestamp: nowTimeLabel(),
+            createdAtMs: now,
+            status: 'read',
+          });
+
+          await updateDoc(doc(db, 'chats', chatId), {
+            lastMessageEncrypted: encrypted,
+            previewText: 'Encrypted message',
+            previewType: 'text',
+            isRead: true,
+            updatedAtMs: now,
+          });
+        } else {
+          // Group chat fallback
+          await addDoc(collection(db, 'chats', chatId, 'messages'), {
+            senderId: currentUser.id,
+            senderName: currentUser.name,
+            text: clean,
+            ...(imageUrl ? { imageUrl } : {}),
+            timestamp: nowTimeLabel(),
+            createdAtMs: now,
+            status: 'read',
+          });
+          await updateDoc(doc(db, 'chats', chatId), {
+            previewText: clean,
+            previewType: 'text',
+            isRead: true,
+            updatedAtMs: now,
+          });
+        }
         return true;
       } catch (err) {
+        setDecryptedActiveMessages((prev) => ({
+          ...prev,
+          [chatId]: (prev[chatId] ?? []).filter((m) => m.id !== tempId),
+        }));
         showToast(formatFirebaseError(err), 'slate');
         return false;
       }
     },
-    [currentUser, showToast]
+    [currentUser, rawChats, rawUsers, e2eeIdentity, showToast]
   );
 
   const sendVoiceNote = useCallback(
@@ -1385,7 +2162,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
         await updateDoc(doc(db, 'chats', chatId), {
           previewText:
-            card.kind === 'shelf' ? `Shared shelf: ${card.title}` : `Shared: ${card.title}`,
+            card.kind === 'room'
+              ? `Shared 3D room: ${card.title}`
+              : card.kind === 'shelf'
+              ? `Shared shelf: ${card.title}`
+              : `Shared: ${card.title}`,
           previewType: 'shared_shelf',
           isRead: true,
           updatedAtMs: now,
@@ -1398,7 +2179,85 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [currentUser, showToast]
   );
 
-  // Personal & Synced Library
+  // 3D Library Rooms CRUD
+  const createRoom: AppContextValue['createRoom'] = useCallback(
+    async ({ name, theme, visibility, allowedUids }) => {
+      if (!currentUser) return null;
+      try {
+        const room = await createLibraryRoomDoc({
+          ownerId: currentUser.id,
+          name,
+          theme,
+          visibility,
+          allowedUids,
+          order: libraryRooms.length,
+        });
+        void hapticSuccess();
+        showToast(`Created 3D room "${room.name}"`);
+        return room;
+      } catch (err) {
+        showToast(formatFirebaseError(err), 'slate');
+        return null;
+      }
+    },
+    [currentUser, libraryRooms.length, showToast]
+  );
+
+  const updateRoom: AppContextValue['updateRoom'] = useCallback(
+    async (roomId, patch) => {
+      if (!currentUser) return;
+      try {
+        await updateLibraryRoomDoc(currentUser.id, roomId, patch);
+      } catch (err) {
+        showToast(formatFirebaseError(err), 'slate');
+      }
+    },
+    [currentUser, showToast]
+  );
+
+  const deleteRoom = useCallback(
+    async (roomId: string) => {
+      if (!currentUser) return;
+      try {
+        await deleteLibraryRoomDoc(currentUser.id, roomId);
+        showToast('Room deleted', 'slate');
+      } catch (err) {
+        showToast(formatFirebaseError(err), 'slate');
+      }
+    },
+    [currentUser, showToast]
+  );
+
+  const addShelfInRoom: AppContextValue['addShelfInRoom'] = useCallback(
+    async (roomId, opts) => {
+      const room = libraryRooms.find((r) => r.id === roomId);
+      if (!room) return;
+      try {
+        await addShelfToRoom(room, opts);
+        showToast(`Added "${opts.name}" shelf`);
+      } catch (err) {
+        showToast(formatFirebaseError(err), 'slate');
+      }
+    },
+    [libraryRooms, showToast]
+  );
+
+  const addItemInRoomShelf: AppContextValue['addItemInRoomShelf'] = useCallback(
+    async (roomId, shelfId, item) => {
+      const room = libraryRooms.find((r) => r.id === roomId);
+      if (!room) return;
+      try {
+        await addItemToRoomShelf(room, shelfId, item);
+        void hapticSuccess();
+        showToast(`Added "${item.title}" to shelf`);
+      } catch (err) {
+        showToast(formatFirebaseError(err), 'slate');
+      }
+    },
+    [libraryRooms, showToast]
+  );
+
+  // Legacy 2D shelves & Sync Groups
   const createShelf = useCallback(
     async (name: string, plaqueSubtitle?: string) => {
       if (!db || !currentUser) return '';
@@ -1433,11 +2292,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         } else {
           const group = syncGroups.find((g) => g.shelves.some((s) => s.id === shelfId));
           if (group) {
-            const nextShelves = group.shelves.map((s) =>
-              s.id === shelfId ? { ...s, name: clean } : s
-            );
             await updateDoc(doc(db, 'syncGroups', group.id), {
-              shelves: nextShelves,
+              shelves: group.shelves.map((s) => (s.id === shelfId ? { ...s, name: clean } : s)),
               updatedAtMs: Date.now(),
             });
           }
@@ -1483,26 +2339,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               items: [...dest.items, updatedItem],
               updatedAt: Date.now(),
             });
-            showToast('Item moved & updated');
           } else {
             await updateDoc(doc(db, 'shelves', shelfId), {
               items: sourcePersonal.items.map((i) => (i.id === itemId ? updatedItem : i)),
               updatedAt: Date.now(),
             });
-            showToast('Item updated');
           }
+          showToast('Item updated');
           return;
         }
-
         const group = syncGroups.find((g) => g.shelves.some((s) => s.id === shelfId));
         if (!group) return;
-        const nextShelves = group.shelves.map((s) =>
-          s.id === shelfId
-            ? { ...s, items: s.items.map((i) => (i.id === itemId ? { ...i, ...patch } : i)) }
-            : s
-        );
         await updateDoc(doc(db, 'syncGroups', group.id), {
-          shelves: nextShelves,
+          shelves: group.shelves.map((s) =>
+            s.id === shelfId
+              ? { ...s, items: s.items.map((i) => (i.id === itemId ? { ...i, ...patch } : i)) }
+              : s
+          ),
           updatedAtMs: Date.now(),
         });
         showToast('Synced item updated');
@@ -1572,6 +2425,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             items: [...shelf.items, newItem],
             updatedAt: Date.now(),
           });
+          void hapticSuccess();
           showToast(`Saved "${newItem.title}" to ${shelf.name}`);
         } else if (target.kind === 'sync') {
           const group = syncGroups.find((g) => g.id === target.groupId);
@@ -1615,7 +2469,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [currentUser, myShelves, syncGroups, openLibraries, showToast]
   );
 
-  // Sync Groups
   const createOrUpdateSyncGroup: AppContextValue['createOrUpdateSyncGroup'] = useCallback(
     async ({ name, memberIds, duration, permission }) => {
       if (!db || !currentUser) return '';
@@ -1745,7 +2598,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [showToast]
   );
 
-  // Open Libraries
   const createOpenLibrary: AppContextValue['createOpenLibrary'] = useCallback(
     async ({ name, topic, description, mode, coverImage }) => {
       if (!db || !currentUser) return '';
@@ -1833,7 +2685,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     async (card: SharedLibraryCard) => {
       if (!db) return;
       try {
-        if (card.kind === 'shelf') {
+        if (card.kind === 'room' && card.ownerUid) {
+          const snap = await getDoc(doc(db, 'users', card.ownerUid, 'libraryRooms', card.id));
+          if (snap.exists()) {
+            setSharedPreview({ room: { id: snap.id, ...(snap.data() as Omit<LibraryRoom, 'id'>) } });
+          }
+        } else if (card.kind === 'shelf') {
           const snap = await getDoc(doc(db, 'shelves', card.id));
           if (snap.exists()) {
             setSharedPreview({ shelf: { id: snap.id, ...(snap.data() as Omit<Shelf, 'id'>) } });
@@ -1856,7 +2713,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setActiveTab('library');
       }
     },
-    [showToast]
+    [setActiveTab, showToast]
   );
 
   const clearSharedPreview = useCallback(() => setSharedPreview(null), []);
@@ -1866,7 +2723,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       value={{
         state,
         authReady,
+        isSyncing,
         dataHydrated,
+        hasCachedSession,
         firebaseUser,
         needsEmailVerification,
         needsOnboarding,
@@ -1875,10 +2734,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         completeOnboarding,
         signOut,
         deleteAccount,
+        triggerRefresh,
         activeTab,
         setActiveTab,
         overlayView,
         setOverlayView,
+        viewedUserId,
+        openUserProfile,
         activeChatId,
         setActiveChatId,
         libraryView,
@@ -1891,21 +2753,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setFocusedOpenLibId,
         sharedPreview,
         clearSharedPreview,
+        qrScannerOpen,
+        setQrScannerOpen,
+        e2eeIdentity,
+        e2eeBackupModalOpen,
+        e2eeBackupMode,
+        openE2eeBackupModal,
+        closeE2eeBackupModal,
+        restoreE2eeWithPin,
+        resetE2eeKeypair,
         toast,
         showToast,
+        incomingCall,
         callSession,
+        localStream,
+        remoteStream,
         startCall,
-        updateCall,
+        acceptCall,
+        declineCall,
         endCall,
+        toggleCallMute,
+        toggleCallCamera,
+        flipCallCamera,
         updateSettings,
         updateProfileDetails,
         blockUser,
         unblockUser,
         clearLocalCache,
         createFeedPost,
+        updatePostAudience,
         deleteFeedPost,
         toggleLike,
         addComment,
+        startPostSyncSession,
         takeCoScrollControl,
         toggleCoScrollVoice,
         setCoScrollIndex,
@@ -1916,9 +2796,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         openOrCreateDirectChat,
         createGroupChat,
         sendFriendRequest,
+        cancelFriendRequest,
         acceptFriendRequest,
         declineFriendRequest,
         removeFriend,
+        createRoom,
+        updateRoom,
+        deleteRoom,
+        addShelfInRoom,
+        addItemInRoomShelf,
         createShelf,
         renameShelf,
         deleteShelf,

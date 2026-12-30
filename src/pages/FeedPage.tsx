@@ -11,7 +11,7 @@ import {
   Plus,
   RefreshCw,
   Send,
-  Shield,
+  Tag,
   Trash2,
   UserCheck,
   Users,
@@ -20,12 +20,13 @@ import { useApp } from '../context/AppContext';
 import type { FeedPost, SharedLibraryCard, Visibility } from '../types';
 import { SafeImage } from '../components/SafeImage';
 import { Avatar } from '../components/Avatar';
+import { MentionText } from '../components/MentionText';
 import { CommentDrawer } from '../components/modals/CommentDrawer';
 import { CreatePostModal } from '../components/modals/CreatePostModal';
+import { EditPostModal } from '../components/modals/EditPostModal';
 import { SaveToLibraryModal } from '../components/modals/SaveToLibraryModal';
 import { ShareModal } from '../components/modals/ShareModal';
 import { SyncTargetSheet } from '../components/modals/SyncTargetSheet';
-import { AudienceModal } from '../components/modals/AudienceModal';
 import { hapticLight } from '../utils/haptics';
 
 const REACTIONS = ['❤️', '😂', '🔥', '😮', '👏'];
@@ -49,7 +50,6 @@ export const FeedPage: React.FC = () => {
     state,
     settings,
     createFeedPost,
-    updatePostAudience,
     deleteFeedPost,
     toggleLike,
     setCoScrollIndex,
@@ -63,7 +63,8 @@ export const FeedPage: React.FC = () => {
   const [syncPost, setSyncPost] = useState<FeedPost | null>(null);
   const [shareCard, setShareCard] = useState<SharedLibraryCard | null>(null);
   const [menuPost, setMenuPost] = useState<FeedPost | null>(null);
-  const [audiencePost, setAudiencePost] = useState<FeedPost | null>(null);
+  const [editPost, setEditPost] = useState<FeedPost | null>(null);
+  const [taggedSheetPost, setTaggedSheetPost] = useState<FeedPost | null>(null);
   const [showCreatePost, setShowCreatePost] = useState(false);
   const [quickMsg, setQuickMsg] = useState('');
   const [floating, setFloating] = useState<FloatingReaction[]>([]);
@@ -272,7 +273,13 @@ export const FeedPage: React.FC = () => {
                   </div>
                 ) : (
                   <>
-                    {post.videoUrl && !settings.appearance.dataSaver ? (
+                    {post.isTextOnly ? (
+                      <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#0EA5A4] via-[#0B8786] to-[#0E7490] px-10 text-center">
+                        <p className="text-2xl font-extrabold leading-relaxed text-white drop-shadow">
+                          <MentionText text={post.caption} mentionClassName="underline text-amber-200 font-extrabold" />
+                        </p>
+                      </div>
+                    ) : post.videoUrl && !settings.appearance.dataSaver ? (
                       <video
                         src={post.videoUrl}
                         poster={post.imageUrl}
@@ -304,36 +311,55 @@ export const FeedPage: React.FC = () => {
                 )}
 
                 {!isLocked && (
-                  <div className="absolute bottom-[198px] left-3.5 max-w-[68%] rounded-2xl bg-[#1F2937]/72 px-3.5 py-2.5 text-white shadow-lg backdrop-blur-md">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        openUserProfile(post.authorId);
-                      }}
-                      className="flex items-center gap-2 text-left"
-                    >
-                      <Avatar
-                        initial={post.authorInitial}
-                        bg={post.avatarBg}
-                        ink={post.avatarInk}
-                        photoUrl={post.authorPhotoUrl}
-                        size="sm"
-                      />
-                      <div className="min-w-0">
-                        <span className="block truncate text-[13px] font-extrabold leading-tight">
-                          @{post.authorUsername}
-                        </span>
-                        <span className={`inline-flex items-center gap-1 text-[10px] font-semibold ${vis.cls}`}>
-                          <VisIcon className="h-2.5 w-2.5" />
-                          {vis.label}
-                          {post.mediaType === 'reel' && ' • Reel'}
-                        </span>
-                      </div>
-                    </button>
-                    <p className="mt-1.5 text-[12.5px] leading-snug text-white/95">
-                      {post.caption}
-                    </p>
+                  <div className="absolute bottom-[198px] left-3.5 max-w-[68%] space-y-1.5">
+                    {post.taggedUsers && post.taggedUsers.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setTaggedSheetPost(post);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-full bg-slate-900/70 px-2.5 py-1 text-[10.5px] font-bold text-white backdrop-blur-md"
+                      >
+                        <Tag className="h-3 w-3 text-[#0EA5A4]" />
+                        {post.taggedUsers.length}{' '}
+                        {post.taggedUsers.length === 1 ? 'person' : 'people'} tagged
+                      </button>
+                    )}
+
+                    <div className="rounded-2xl bg-[#1F2937]/72 px-3.5 py-2.5 text-white shadow-lg backdrop-blur-md">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openUserProfile(post.authorId);
+                        }}
+                        className="flex items-center gap-2 text-left"
+                      >
+                        <Avatar
+                          initial={post.authorInitial}
+                          bg={post.avatarBg}
+                          ink={post.avatarInk}
+                          photoUrl={post.authorPhotoUrl}
+                          size="sm"
+                        />
+                        <div className="min-w-0">
+                          <span className="block truncate text-[13px] font-extrabold leading-tight">
+                            @{post.authorUsername}
+                          </span>
+                          <span className={`inline-flex items-center gap-1 text-[10px] font-semibold ${vis.cls}`}>
+                            <VisIcon className="h-2.5 w-2.5" />
+                            {vis.label}
+                            {post.mediaType === 'reel' && ' • Reel'}
+                          </span>
+                        </div>
+                      </button>
+                      {!post.isTextOnly && (
+                        <p className="mt-1.5 text-[12.5px] leading-snug text-white/95">
+                          <MentionText text={post.caption} mentionClassName="font-bold text-teal-300" />
+                        </p>
+                      )}
+                    </div>
                   </div>
                 )}
               </section>
@@ -555,12 +581,12 @@ export const FeedPage: React.FC = () => {
                   onClick={() => {
                     const target = menuPost;
                     setMenuPost(null);
-                    setAudiencePost(target);
+                    setEditPost(target);
                   }}
                   className="flex w-full items-center gap-3 rounded-2xl bg-[#F4F5F7] px-4 py-3 text-left text-sm font-bold text-[#1F2937] dark:bg-slate-800 dark:text-white"
                 >
-                  <Shield className="h-4.5 w-4.5 text-[#0EA5A4]" />
-                  Edit Audience
+                  <Tag className="h-4.5 w-4.5 text-[#0EA5A4]" />
+                  Edit Post / Audience / Tags
                 </button>
                 <button
                   type="button"
@@ -588,24 +614,55 @@ export const FeedPage: React.FC = () => {
         </div>
       )}
 
+      {/* Tagged People Bottom Sheet */}
+      {taggedSheetPost && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 backdrop-blur-xs"
+          onClick={() => setTaggedSheetPost(null)}
+        >
+          <div
+            className="safe-bottom w-full max-w-md rounded-t-3xl bg-white p-5 shadow-2xl dark:bg-slate-900"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="mb-3 text-sm font-extrabold text-[#1F2937] dark:text-white">
+              Tagged in this {taggedSheetPost.mediaType}
+            </h3>
+            <div className="space-y-2">
+              {(taggedSheetPost.taggedUsers ?? []).map((t) => (
+                <button
+                  key={t.uid}
+                  type="button"
+                  onClick={() => {
+                    setTaggedSheetPost(null);
+                    openUserProfile(t.uid);
+                  }}
+                  className="flex w-full items-center gap-3 rounded-2xl bg-[#F4F5F7] px-3 py-2.5 text-left dark:bg-slate-800"
+                >
+                  <Avatar
+                    initial={t.initial}
+                    bg={t.avatarBg}
+                    ink={t.avatarInk}
+                    photoUrl={t.photoUrl}
+                    size="sm"
+                  />
+                  <div>
+                    <p className="text-xs font-bold text-[#1F2937] dark:text-white">{t.name}</p>
+                    <p className="text-[11px] text-[#0EA5A4]">@{t.username}</p>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
       <CreatePostModal
         open={showCreatePost}
         onClose={() => setShowCreatePost(false)}
         onPublish={createFeedPost}
       />
+      <EditPostModal post={editPost} onClose={() => setEditPost(null)} />
       <SyncTargetSheet post={syncPost} onClose={() => setSyncPost(null)} />
-      <AudienceModal
-        open={Boolean(audiencePost)}
-        onClose={() => setAudiencePost(null)}
-        initialVisibility={audiencePost?.visibility ?? 'public'}
-        initialAllowedUids={audiencePost?.allowedUids ?? []}
-        title="Edit Post Audience"
-        onSave={async (nextVis, nextAllowed) => {
-          if (audiencePost) {
-            await updatePostAudience(audiencePost.id, nextVis, nextAllowed);
-          }
-        }}
-      />
       <CommentDrawer post={commentPost} onClose={() => setCommentPostId(null)} />
       <SaveToLibraryModal post={savePost} onClose={() => setSavePost(null)} />
       <ShareModal card={shareCard} onClose={() => setShareCard(null)} />

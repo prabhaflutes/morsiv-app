@@ -1,0 +1,200 @@
+import { compressImageFile } from '../utils/imageCompress';
+
+export interface CloudinaryUploadResult {
+  secureUrl: string;
+  thumbnailUrl: string;
+  resourceType: 'image' | 'video';
+  durationSec?: number;
+}
+
+export function isCloudinaryConfigured(): boolean {
+  const cloud = (import.meta.env.VITE_CLOUDINARY_CLOUD_NAME as string | undefined)?.trim();
+  const preset = (import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET as string | undefined)?.trim();
+  return Boolean(cloud && preset);
+}
+
+/**
+ * Extracts a JPEG cover frame from a local video file via HTML5 <video> + <canvas>.
+ */
+export function extractVideoThumbnail(file: File): Promise<{ dataUrl: string; durationSec?: number }> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const video = document.createElement('video');
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'metadata';
+    video.src = url;
+
+    let settled = false;
+    const finish = (dataUrl: string, durationSec?: number) => {
+      if (settled) return;
+      settled = true;
+      URL.revokeObjectURL(url);
+      resolve({ dataUrl, durationSec });
+    };
+
+    const timer = window.setTimeout(() => finish('', undefined), 4500);
+
+    video.onloadedmetadata = () => {
+      const targetTime = Math.min(0.6, Math.max(0.05, (video.duration || 1) * 0.15));
+      try {
+        video.currentTime = targetTime;
+      } catch {
+        window.clearTimeout(timer);
+        finish('', video.duration || undefined);
+      }
+    };
+
+    video.onseeked = () => {
+      window.clearTimeout(timer);
+      try {
+        const canvas = document.createElement('canvas');
+        const maxW = 720;
+        const scale = video.videoWidth > maxW ? maxW / video.videoWidth : 1;
+        canvas.width = Math.max(1, Math.round((video.videoWidth || 360) * scale));
+        canvas.height = Math.max(1, Math.round((video.videoHeight || 640) * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          finish('', video.duration || undefined);
+          return;
+        }
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+        finish(dataUrl, video.duration ? Math.round(video.duration) : undefined);
+      } catch {
+        finish('', video.duration || undefined);
+      }
+    };
+
+    video.onerror = () => {
+      window.clearTimeout(timer);
+      finish('', undefined);
+    };
+  });
+}
+
+function uploadBlobToCloudinary(
+  blob: Blob,
+  filename: string,
+  onProgress?: (pct: number) => void
+): Promise<{ secure_url: string; resource_type: string; duration?: number; public_id?: string }> {
+  const cloudName = (import.meta.env.VITE_CLOUDINARY_CLOUD_NAME as string | undefined)?.trim();
+  const uploadPreset = (import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET as string | undefined)?.trim();
+  if (!cloudName || !uploadPreset) {
+    return Promise.reject(
+      new Error(
+        'Media uploads are not configured yet (missing VITE_CLOUDINARY_CLOUD_NAME or VITE_CLOUDINARY_UPLOAD_PRESET).'
+      )
+    );
+  }
+
+  return new Promise((resolve, reject) => {
+    const formData = new FormData();
+    formData.append('file', blob, filename);
+    formData.append('upload_preset', uploadPreset);
+
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/auto/upload`);
+
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && onProgress) {
+        onProgress(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+      }
+    };
+
+    xhr.onload = () => {
+      try {
+        const data = JSON.parse(xhr.responseText) as {
+          secure_url?: string;
+          resource_type?: string;
+          duration?: number;
+          public_id?: string;
+          error?: { message?: string };
+        };
+        if (xhr.status >= 200 && xhr.status < 300 && data.secure_url) {
+          onProgress?.(100);
+          resolve({
+            secure_url: data.secure_url,
+            resource_type: data.resource_type || 'image',
+            duration: data.duration,
+            public_id: data.public_id,
+          });
+        } else {
+          reject(new Error(data.error?.message || `Upload failed (${xhr.status}).`));
+        }
+      } catch {
+        reject(new Error('Unexpected response from media upload server.'));
+      }
+    };
+
+    xhr.onerror = () => reject(new Error('Network error during media upload. Please retry.'));
+    xhr.send(formData);
+  });
+}
+
+function dataUrlToBlob(dataUrl: string): Blob {
+  const [header, b64] = dataUrl.split(',');
+  const mime = header.match(/data:(.*?);/)?.[1] || 'image/jpeg';
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mime });
+}
+
+/**
+ * Compresses images client-side or extracts a video cover thumbnail, then uploads directly
+ * to Cloudinary unsigned upload using `VITE_CLOUDINARY_*` environment variables.
+ */
+export async function uploadMediaFile(
+  file: File,
+  opts?: { onProgress?: (pct: number) => void; extractedThumbDataUrl?: string }
+): Promise<CloudinaryUploadResult> {
+  const isVideo = file.type.startsWith('video/');
+
+  if (isVideo) {
+    const res = await uploadBlobToCloudinary(file, file.name || 'reel.mp4', opts?.onProgress);
+    let thumbUrl = res.secure_url.replace(/\.[a-z0-9]+(\?.*)?$/i, '.jpg$1');
+    if (opts?.extractedThumbDataUrl) {
+      try {
+        const thumbRes = await uploadBlobToCloudinary(
+          dataUrlToBlob(opts.extractedThumbDataUrl),
+          'cover.jpg'
+        );
+        thumbUrl = thumbRes.secure_url;
+      } catch {
+        // Fallback to Cloudinary automatic video JPG frame URL
+      }
+    }
+    return {
+      secureUrl: res.secure_url,
+      thumbnailUrl: thumbUrl,
+      resourceType: 'video',
+      durationSec: res.duration ? Math.round(res.duration) : undefined,
+    };
+  }
+
+  // Compress image client-side before upload for fast mobile uploads
+  let blobToUpload: Blob = file;
+  try {
+    const compressedDataUrl = await compressImageFile(file, {
+      maxDimension: 1440,
+      maxBytes: 750 * 1024,
+    });
+    blobToUpload = dataUrlToBlob(compressedDataUrl);
+  } catch {
+    blobToUpload = file;
+  }
+
+  const res = await uploadBlobToCloudinary(
+    blobToUpload,
+    file.name || 'post.jpg',
+    opts?.onProgress
+  );
+  return {
+    secureUrl: res.secure_url,
+    thumbnailUrl: res.secure_url,
+    resourceType: 'image',
+  };
+}

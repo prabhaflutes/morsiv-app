@@ -13,14 +13,17 @@ import {
   arrayUnion,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
+  getDocs,
   onSnapshot,
   query,
   runTransaction,
   setDoc,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import { auth, db, isFirebaseConfigured } from '../services/firebase';
 import {
@@ -80,6 +83,7 @@ import {
   type SyncDuration,
   type SyncGroup,
   type SyncPermission,
+  type TaggedUser,
   type UserE2eePublic,
   type UserProfile,
   type UserSettings,
@@ -136,6 +140,11 @@ function nowTimeLabel(): string {
 function extractHashtags(text: string): string[] {
   const matches = text.match(/#[a-zA-Z0-9_]+/g);
   return matches ? Array.from(new Set(matches.map((m) => m.toLowerCase()))) : [];
+}
+
+function extractMentions(text: string): string[] {
+  const matches = text.match(/@([a-zA-Z0-9_.]+)/g);
+  return matches ? Array.from(new Set(matches.map((m) => m.slice(1).toLowerCase()))) : [];
 }
 
 function parseDeepLinkFromUrl(): DeepLinkTarget | null {
@@ -258,11 +267,22 @@ interface AppContextValue {
     mediaType: MediaType;
     imageUrl: string;
     videoUrl?: string;
+    isTextOnly?: boolean;
     visibility: Visibility;
     allowedUids?: string[];
+    taggedUsers?: TaggedUser[];
     location?: string;
     suggestedBookTitle?: string;
   }) => Promise<void>;
+  updateFeedPost: (
+    postId: string,
+    patch: {
+      caption: string;
+      visibility: Visibility;
+      allowedUids?: string[];
+      taggedUsers?: TaggedUser[];
+    }
+  ) => Promise<void>;
   updatePostAudience: (postId: string, visibility: Visibility, allowedUids?: string[]) => Promise<void>;
   deleteFeedPost: (postId: string) => Promise<void>;
   toggleLike: (postId: string) => Promise<void>;
@@ -278,7 +298,16 @@ interface AppContextValue {
   sendQuickOverlayMessage: (text: string) => Promise<void>;
 
   // Chats & Friends
-  sendMessage: (chatId: string, text: string, imageUrl?: string) => Promise<boolean>;
+  sendMessage: (
+    chatId: string,
+    text: string,
+    imageUrl?: string,
+    replyTo?: { id: string; senderName: string; text: string }
+  ) => Promise<boolean>;
+  unsendMessage: (chatId: string, messageId: string) => Promise<void>;
+  deleteMessageForMe: (chatId: string, messageId: string) => Promise<void>;
+  deleteChatForMe: (chatId: string) => Promise<void>;
+  deleteChatCompletely: (chatId: string) => Promise<void>;
   sendVoiceNote: (chatId: string, durationSec: number) => Promise<void>;
   shareCardToChat: (chatId: string, card: SharedLibraryCard) => Promise<void>;
   openOrCreateDirectChat: (userId: string) => Promise<void>;
@@ -970,8 +999,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     let cancelled = false;
     (async () => {
+      const visibleRaw = rawList.filter(
+        (m) => !(Array.isArray(m.deletedFor) && m.deletedFor.includes(currentUser.id))
+      );
       const decrypted = await Promise.all(
-        rawList.map(async (m): Promise<ChatMessage> => {
+        visibleRaw.map(async (m): Promise<ChatMessage> => {
+          if (m.unsent) {
+            return {
+              ...m,
+              text: 'Message unsent',
+              imageUrl: undefined,
+              unsent: true,
+              e2eeState: 'legacy',
+            };
+          }
           if (m.v === 1 && m.ciphertext && m.iv) {
             if (!e2eeIdentity || !peerE2ee?.publicKeyJwk) {
               return {
@@ -1557,13 +1598,55 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [currentUser?.id, showToast]);
 
+  // Helper to send best-effort in-app mention/tag notifications
+  const notifyUsers = useCallback(
+    async (
+      targetUids: string[],
+      type: 'mention' | 'tag' | 'comment',
+      postId: string | undefined,
+      text: string
+    ) => {
+      if (!db || !currentUser) return;
+      const unique = Array.from(new Set(targetUids)).filter((u) => u && u !== currentUser.id);
+      await Promise.all(
+        unique.map((toUid) =>
+          addDoc(collection(db!, 'users', toUid, 'notifications'), {
+            type,
+            fromUid: currentUser.id,
+            fromUsername: currentUser.username,
+            fromName: currentUser.name,
+            ...(currentUser.photoUrl ? { fromPhotoUrl: currentUser.photoUrl } : {}),
+            ...(postId ? { postId } : {}),
+            text,
+            read: false,
+            createdAtMs: Date.now(),
+          }).catch(() => {})
+        )
+      );
+    },
+    [currentUser]
+  );
+
   // Feed & Co-Scroll Actions (with optimistic likes!)
   const createFeedPost: AppContextValue['createFeedPost'] = useCallback(
-    async ({ caption, mediaType, imageUrl, videoUrl, visibility, allowedUids, location, suggestedBookTitle }) => {
+    async ({
+      caption,
+      mediaType,
+      imageUrl,
+      videoUrl,
+      isTextOnly,
+      visibility,
+      allowedUids,
+      taggedUsers,
+      location,
+      suggestedBookTitle,
+    }) => {
       if (!db || !currentUser) return;
       const now = Date.now();
+      const safeTagged = taggedUsers ?? [];
+      const taggedUids = Array.from(new Set(safeTagged.map((t) => t.uid)));
       try {
-        await addDoc(collection(db, 'posts'), {
+        const ref = await addDoc(collection(db, 'posts'), {
           authorId: currentUser.id,
           authorName: currentUser.name,
           authorUsername: currentUser.username,
@@ -1574,8 +1657,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           mediaType,
           imageUrl,
           ...(videoUrl ? { videoUrl } : {}),
+          ...(isTextOnly ? { isTextOnly: true } : {}),
           caption: caption.trim(),
           hashtags: extractHashtags(caption),
+          taggedUsers: safeTagged,
+          taggedUids,
           ...(location?.trim() ? { location: location.trim() } : {}),
           visibility,
           allowedUids: visibility === 'specific' ? Array.from(new Set(allowedUids ?? [])) : [],
@@ -1586,6 +1672,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           suggestedBookTitle: suggestedBookTitle?.trim() || caption.trim().slice(0, 14) || 'Saved',
           createdAtMs: now,
         });
+
+        // Dispatch mention & tag notifications
+        const mentionHandles = extractMentions(caption);
+        const mentionedUids = rawUsers
+          .filter((u) => mentionHandles.includes((u.usernameLower ?? u.username).toLowerCase()))
+          .map((u) => u.id);
+        if (mentionedUids.length > 0) {
+          void notifyUsers(
+            mentionedUids,
+            'mention',
+            ref.id,
+            `@${currentUser.username} mentioned you in a ${mediaType}`
+          );
+        }
+        if (taggedUids.length > 0) {
+          void notifyUsers(
+            taggedUids,
+            'tag',
+            ref.id,
+            `@${currentUser.username} tagged you in a ${mediaType}`
+          );
+        }
+
         void hapticSuccess();
         showToast('Published!');
       } catch (err) {
@@ -1593,7 +1702,51 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         throw err;
       }
     },
-    [currentUser, myShelves, showToast]
+    [currentUser, myShelves, rawUsers, notifyUsers, showToast]
+  );
+
+  const updateFeedPost: AppContextValue['updateFeedPost'] = useCallback(
+    async (postId, patch) => {
+      if (!db || !currentUser) return;
+      const safeTagged = patch.taggedUsers ?? [];
+      const taggedUids = Array.from(new Set(safeTagged.map((t) => t.uid)));
+      try {
+        await updateDoc(doc(db, 'posts', postId), {
+          caption: patch.caption.trim(),
+          hashtags: extractHashtags(patch.caption),
+          visibility: patch.visibility,
+          allowedUids:
+            patch.visibility === 'specific' ? Array.from(new Set(patch.allowedUids ?? [])) : [],
+          taggedUsers: safeTagged,
+          taggedUids,
+        });
+        const mentionHandles = extractMentions(patch.caption);
+        const mentionedUids = rawUsers
+          .filter((u) => mentionHandles.includes((u.usernameLower ?? u.username).toLowerCase()))
+          .map((u) => u.id);
+        if (mentionedUids.length > 0) {
+          void notifyUsers(
+            mentionedUids,
+            'mention',
+            postId,
+            `@${currentUser.username} mentioned you in a post`
+          );
+        }
+        if (taggedUids.length > 0) {
+          void notifyUsers(
+            taggedUids,
+            'tag',
+            postId,
+            `@${currentUser.username} tagged you in a post`
+          );
+        }
+        showToast('Post updated');
+      } catch (err) {
+        showToast(formatFirebaseError(err), 'slate');
+        throw err;
+      }
+    },
+    [currentUser, rawUsers, notifyUsers, showToast]
   );
 
   const updatePostAudience = useCallback(
@@ -1679,11 +1832,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
       try {
         await updateDoc(doc(db, 'posts', postId), { comments: arrayUnion(newComment) });
+        const handles = extractMentions(text);
+        const mentionedUids = rawUsers
+          .filter((u) => handles.includes((u.usernameLower ?? u.username).toLowerCase()))
+          .map((u) => u.id);
+        if (mentionedUids.length > 0) {
+          void notifyUsers(
+            mentionedUids,
+            'mention',
+            postId,
+            `@${currentUser.username} mentioned you in a comment`
+          );
+        }
       } catch (err) {
         showToast(formatFirebaseError(err), 'slate');
       }
     },
-    [currentUser, showToast]
+    [currentUser, rawUsers, notifyUsers, showToast]
   );
 
   const startPostSyncSession: AppContextValue['startPostSyncSession'] = useCallback(
@@ -2019,7 +2184,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // End-to-End Encrypted Send Message (NEVER writes plaintext text or imageUrl for 1-on-1 E2EE)
   const sendMessage = useCallback(
-    async (chatId: string, text: string, imageUrl?: string): Promise<boolean> => {
+    async (
+      chatId: string,
+      text: string,
+      imageUrl?: string,
+      replyTo?: { id: string; senderName: string; text: string }
+    ): Promise<boolean> => {
       if (!db || !currentUser) return false;
       const clean = text.trim();
       if (!clean && !imageUrl) return false;
@@ -2041,6 +2211,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         senderName: currentUser.name,
         text: clean,
         ...(imageUrl ? { imageUrl } : {}),
+        ...(replyTo ? { replyTo } : {}),
         timestamp: nowTimeLabel(),
         createdAtMs: now,
         status: 'sending',
@@ -2070,7 +2241,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             senderId: currentUser.id,
             myIdentity: e2eeIdentity,
             peerE2ee: peer.e2ee,
-            payload: { text: clean, ...(imageUrl ? { imageUrl } : {}), sentAt: now },
+            payload: {
+              text: clean,
+              ...(imageUrl ? { imageUrl } : {}),
+              ...(replyTo ? { replyTo } : {}),
+              sentAt: now,
+            },
           });
 
           await addDoc(collection(db, 'chats', chatId, 'messages'), {
@@ -2095,6 +2271,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             senderName: currentUser.name,
             text: clean,
             ...(imageUrl ? { imageUrl } : {}),
+            ...(replyTo ? { replyTo } : {}),
             timestamp: nowTimeLabel(),
             createdAtMs: now,
             status: 'read',
@@ -2117,6 +2294,83 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     },
     [currentUser, rawChats, rawUsers, e2eeIdentity, showToast]
+  );
+
+  const unsendMessage = useCallback(
+    async (chatId: string, messageId: string) => {
+      if (!db || !currentUser) return;
+      try {
+        await updateDoc(doc(db, 'chats', chatId, 'messages', messageId), {
+          unsent: true,
+          ciphertext: deleteField(),
+          iv: deleteField(),
+          text: deleteField(),
+          imageUrl: deleteField(),
+        });
+        const list = rawActiveMessages[chatId] ?? [];
+        const latest = list[list.length - 1];
+        if (latest && latest.id === messageId) {
+          await updateDoc(doc(db, 'chats', chatId), {
+            lastMessageEncrypted: null,
+            previewText: 'Message unsent',
+            updatedAtMs: Date.now(),
+          });
+        }
+        showToast('Message unsent', 'slate');
+      } catch (err) {
+        showToast(formatFirebaseError(err), 'slate');
+      }
+    },
+    [currentUser, rawActiveMessages, showToast]
+  );
+
+  const deleteMessageForMe = useCallback(
+    async (chatId: string, messageId: string) => {
+      if (!db || !currentUser) return;
+      try {
+        await updateDoc(doc(db, 'chats', chatId, 'messages', messageId), {
+          deletedFor: arrayUnion(currentUser.id),
+        });
+        showToast('Message removed for you', 'slate');
+      } catch (err) {
+        showToast(formatFirebaseError(err), 'slate');
+      }
+    },
+    [currentUser, showToast]
+  );
+
+  const deleteChatForMe = useCallback(
+    async (chatId: string) => {
+      if (!db || !currentUser) return;
+      try {
+        await updateDoc(doc(db, 'chats', chatId), {
+          memberIds: arrayRemove(currentUser.id),
+        });
+        if (activeChatId === chatId) setActiveChatId(null);
+        showToast('Chat deleted for you', 'slate');
+      } catch (err) {
+        showToast(formatFirebaseError(err), 'slate');
+      }
+    },
+    [currentUser, activeChatId, showToast]
+  );
+
+  const deleteChatCompletely = useCallback(
+    async (chatId: string) => {
+      if (!db || !currentUser) return;
+      try {
+        const msgSnap = await getDocs(collection(db, 'chats', chatId, 'messages'));
+        const batch = writeBatch(db);
+        msgSnap.docs.forEach((d) => batch.delete(d.ref));
+        batch.delete(doc(db, 'chats', chatId));
+        await batch.commit();
+        if (activeChatId === chatId) setActiveChatId(null);
+        showToast('Chat deleted completely', 'slate');
+      } catch (err) {
+        showToast(formatFirebaseError(err), 'slate');
+      }
+    },
+    [currentUser, activeChatId, showToast]
   );
 
   const sendVoiceNote = useCallback(
@@ -2781,6 +3035,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         unblockUser,
         clearLocalCache,
         createFeedPost,
+        updateFeedPost,
         updatePostAudience,
         deleteFeedPost,
         toggleLike,
@@ -2791,6 +3046,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setCoScrollIndex,
         sendQuickOverlayMessage,
         sendMessage,
+        unsendMessage,
+        deleteMessageForMe,
+        deleteChatForMe,
+        deleteChatCompletely,
         sendVoiceNote,
         shareCardToChat,
         openOrCreateDirectChat,

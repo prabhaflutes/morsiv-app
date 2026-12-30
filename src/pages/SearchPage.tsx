@@ -198,7 +198,7 @@ export const SearchPage: React.FC = () => {
               { id: 'all', label: 'All' },
               { id: 'people', label: 'People' },
               { id: 'posts', label: 'Posts & Reels' },
-              { id: 'shelves', label: 'Shelves' },
+              { id: 'shelves', label: 'Rooms' },
             ] as Array<{ id: FilterTab; label: string }>
           ).map((pill) => (
             <button

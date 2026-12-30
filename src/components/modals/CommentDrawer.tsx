@@ -3,6 +3,8 @@ import { Send, X } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import type { FeedPost } from '../../types';
 import { Avatar } from '../Avatar';
+import { MentionInput } from '../MentionInput';
+import { MentionText } from '../MentionText';
 
 interface CommentDrawerProps {
   post: FeedPost | null;
@@ -10,7 +12,7 @@ interface CommentDrawerProps {
 }
 
 export const CommentDrawer: React.FC<CommentDrawerProps> = ({ post, onClose }) => {
-  const { addComment } = useApp();
+  const { addComment, openUserProfile } = useApp();
   const [text, setText] = useState('');
 
   if (!post) return null;
@@ -18,7 +20,7 @@ export const CommentDrawer: React.FC<CommentDrawerProps> = ({ post, onClose }) =
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!text.trim()) return;
-    addComment(post.id, text);
+    void addComment(post.id, text);
     setText('');
   };
 
@@ -28,17 +30,21 @@ export const CommentDrawer: React.FC<CommentDrawerProps> = ({ post, onClose }) =
       onClick={onClose}
     >
       <div
-        className="flex max-h-[68vh] w-full max-w-md flex-col rounded-t-3xl bg-white shadow-2xl animate-slide-up"
+        className="safe-bottom flex max-h-[72vh] w-full max-w-md flex-col rounded-t-3xl bg-white shadow-2xl animate-slide-up dark:bg-slate-900"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5">
+        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5 dark:border-slate-800">
           <div>
-            <h2 className="text-sm font-bold text-[#1F2937]">
+            <h2 className="text-sm font-bold text-[#1F2937] dark:text-white">
               Comments ({post.comments.length})
             </h2>
             <p className="text-[11px] text-slate-500">@{post.authorUsername}</p>
           </div>
-          <button type="button" onClick={onClose} className="rounded-full p-1.5 text-slate-400 hover:bg-slate-100">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-full p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
             <X className="h-5 w-5" />
           </button>
         </div>
@@ -46,36 +52,69 @@ export const CommentDrawer: React.FC<CommentDrawerProps> = ({ post, onClose }) =
         <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4">
           {post.comments.length === 0 ? (
             <p className="py-6 text-center text-xs text-slate-400">
-              No comments yet — start the conversation!
+              No comments yet — type @ to mention someone!
             </p>
           ) : (
             post.comments.map((c) => (
               <div key={c.id} className="flex items-start gap-2.5">
-                <Avatar initial={c.authorInitial} bg={c.avatarBg} ink={c.avatarInk} size="xs" />
-                <div className="flex-1 rounded-2xl bg-[#F4F5F7] px-3 py-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (c.authorUid) {
+                      onClose();
+                      openUserProfile(c.authorUid);
+                    }
+                  }}
+                  className="shrink-0 rounded-full"
+                >
+                  <Avatar
+                    initial={c.authorInitial}
+                    bg={c.avatarBg}
+                    ink={c.avatarInk}
+                    photoUrl={c.photoUrl}
+                    size="xs"
+                  />
+                </button>
+                <div className="flex-1 rounded-2xl bg-[#F4F5F7] px-3 py-2 dark:bg-slate-800">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-[#1F2937]">@{c.authorUsername}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (c.authorUid) {
+                          onClose();
+                          openUserProfile(c.authorUid);
+                        }
+                      }}
+                      className="text-xs font-bold text-[#1F2937] dark:text-white"
+                    >
+                      @{c.authorUsername}
+                    </button>
                     <span className="text-[10px] text-slate-400">{c.timestamp}</span>
                   </div>
-                  <p className="mt-0.5 text-xs text-slate-700">{c.text}</p>
+                  <p className="mt-0.5 text-xs text-slate-700 dark:text-slate-200">
+                    <MentionText text={c.text} />
+                  </p>
                 </div>
               </div>
             ))
           )}
         </div>
 
-        <form onSubmit={handleSubmit} className="flex items-center gap-2 border-t border-slate-100 px-4 py-3">
-          <input
-            type="text"
+        <form
+          onSubmit={handleSubmit}
+          className="flex items-center gap-2 border-t border-slate-100 px-4 py-3 dark:border-slate-800"
+        >
+          <MentionInput
             value={text}
-            onChange={(e) => setText(e.target.value)}
-            placeholder="Write a comment..."
-            className="flex-1 rounded-full bg-[#F4F5F7] px-4 py-2.5 text-xs text-[#1F2937] outline-none focus:ring-2 focus:ring-[#0EA5A4]/30"
+            onChange={setText}
+            popupPosition="top"
+            placeholder="Write a comment... (@ to mention)"
+            className="w-full rounded-full bg-[#F4F5F7] px-4 py-2.5 text-xs text-[#1F2937] outline-none focus:ring-2 focus:ring-[#0EA5A4]/30 dark:bg-slate-800 dark:text-white"
           />
           <button
             type="submit"
             disabled={!text.trim()}
-            className="flex h-9 w-9 items-center justify-center rounded-full bg-[#0EA5A4] text-white disabled:opacity-40"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#0EA5A4] text-white disabled:opacity-40"
             aria-label="Send comment"
           >
             <Send className="h-4 w-4" />

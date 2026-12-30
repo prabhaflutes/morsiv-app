@@ -44,6 +44,12 @@ service cloud.firestore {
           || (signedIn() && resource.data.visibility == 'specific' && request.auth.uid in resource.data.allowedUids);
         allow create, update, delete: if isOwner(uid);
       }
+
+      // In-app Notifications (mentions, tags, comments, requests)
+      match /notifications/{notifId} {
+        allow read, update, delete: if isOwner(uid);
+        allow create: if signedIn() && request.resource.data.fromUid == request.auth.uid;
+      }
     }
 
     // Unique @username reservation documents
@@ -94,8 +100,14 @@ service cloud.firestore {
         allow create: if signedIn()
           && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.memberIds
           && request.resource.data.senderId == request.auth.uid;
-        allow update, delete: if signedIn()
-          && resource.data.senderId == request.auth.uid;
+        allow update: if signedIn() && (
+          resource.data.senderId == request.auth.uid ||
+          request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.memberIds
+        );
+        allow delete: if signedIn() && (
+          resource.data.senderId == request.auth.uid ||
+          request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.memberIds
+        );
       }
     }
 

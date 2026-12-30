@@ -258,6 +258,29 @@ export interface FeedComment {
   timestamp: string;
 }
 
+export interface TaggedUser {
+  uid: string;
+  username: string;
+  name: string;
+  initial: string;
+  avatarBg: string;
+  avatarInk: string;
+  photoUrl?: string;
+}
+
+export interface AppNotification {
+  id: string;
+  type: 'mention' | 'tag' | 'comment' | 'like' | 'request';
+  fromUid: string;
+  fromUsername: string;
+  fromName: string;
+  fromPhotoUrl?: string;
+  postId?: string;
+  text: string;
+  read: boolean;
+  createdAtMs: number;
+}
+
 export interface FeedPost {
   id: string;
   authorId: string;
@@ -270,9 +293,12 @@ export interface FeedPost {
   mediaType: MediaType;
   imageUrl: string;
   videoUrl?: string;
+  isTextOnly?: boolean;
   caption: string;
   location?: string;
   hashtags?: string[];
+  taggedUsers?: TaggedUser[];
+  taggedUids?: string[];
   visibility: Visibility;
   allowedUids?: string[];
   likes: number;
@@ -310,6 +336,8 @@ export interface ChatMessage {
   createdAtMs?: number;
   status: 'sending' | 'sent' | 'read' | 'failed';
   e2eeState?: 'encrypted' | 'legacy' | 'undecryptable' | 'pending_peer_key';
+  unsent?: boolean;
+  deletedFor?: string[];
   v?: number;
   ciphertext?: string;
   iv?: string;

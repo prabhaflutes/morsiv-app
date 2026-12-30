@@ -10,7 +10,7 @@ import {
   Lock,
   MessageCircle,
   Phone,
-  RefreshCw,
+  UserMinus,
   UserPlus,
   Users,
   Video,
@@ -19,8 +19,8 @@ import { useApp } from '../context/AppContext';
 import { Avatar } from '../components/Avatar';
 import { SafeImage } from '../components/SafeImage';
 import { Library3DScene } from '../components/library/Library3DScene';
+import { PostDetailModal } from '../components/modals/PostDetailModal';
 import { fetchVisibleLibraryRoomsForUser } from '../services/libraryService';
-import { SyncTargetSheet } from '../components/modals/SyncTargetSheet';
 import type { FeedPost, LibraryRoom } from '../types';
 
 export const UserProfilePage: React.FC = () => {
@@ -31,6 +31,7 @@ export const UserProfilePage: React.FC = () => {
     openOrCreateDirectChat,
     sendFriendRequest,
     cancelFriendRequest,
+    removeFriend,
     startCall,
     showToast,
   } = useApp();
@@ -38,7 +39,7 @@ export const UserProfilePage: React.FC = () => {
   const [tab, setTab] = useState<'posts' | 'reels' | 'rooms'>('posts');
   const [rooms, setRooms] = useState<LibraryRoom[]>([]);
   const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
-  const [syncPost, setSyncPost] = useState<FeedPost | null>(null);
+  const [detailPost, setDetailPost] = useState<FeedPost | null>(null);
   const [copiedId, setCopiedId] = useState(false);
 
   const me = state.currentUser;
@@ -52,7 +53,7 @@ export const UserProfilePage: React.FC = () => {
   const isPrivateAccount = Boolean(
     user?.isPrivateProfile ?? user?.settings?.privacy?.isPrivateProfile
   );
-  const canViewPrivateContent = isMe || isFriend || !isPrivateAccount;
+  const canMessageDirect = isMe || isFriend || !isPrivateAccount;
 
   useEffect(() => {
     if (!user || !me) return;
@@ -91,6 +92,8 @@ export const UserProfilePage: React.FC = () => {
     );
   }
 
+  // Per-post visibility check: `state.feedPosts` already enforces individual post visibility
+  // (public posts by private users ARE visible; specific/private posts by public users stay hidden).
   const userPosts = state.feedPosts.filter((p) => p.authorId === user.id);
   const gridPosts = userPosts.filter((p) => p.mediaType !== 'reel');
   const reels = userPosts.filter((p) => p.mediaType === 'reel');
@@ -119,7 +122,7 @@ export const UserProfilePage: React.FC = () => {
   const handleContactAction = async () => {
     if (user.hasPendingOutgoing) {
       await cancelFriendRequest(user.id);
-    } else if (canViewPrivateContent) {
+    } else if (canMessageDirect) {
       setOverlayView('none');
       await openOrCreateDirectChat(user.id);
     } else {
@@ -128,7 +131,7 @@ export const UserProfilePage: React.FC = () => {
   };
 
   return (
-    <div className="flex h-full flex-col bg-white dark:bg-slate-950">
+    <div className="fixed inset-0 z-40 mx-auto flex max-w-md flex-col bg-white dark:bg-slate-950">
       <header className="safe-top flex items-center justify-between border-b border-slate-100 px-4 pb-3 dark:border-slate-800">
         <div className="flex min-w-0 items-center gap-2">
           <button
@@ -148,7 +151,7 @@ export const UserProfilePage: React.FC = () => {
             </p>
           </div>
         </div>
-        {canViewPrivateContent && !isMe && (
+        {canMessageDirect && !isMe && (
           <div className="flex items-center gap-1.5">
             <button
               type="button"
@@ -237,7 +240,7 @@ export const UserProfilePage: React.FC = () => {
                 onClick={() => void handleContactAction()}
                 className={`flex flex-1 items-center justify-center gap-2 rounded-2xl py-2.5 text-xs font-bold shadow-xs transition active:scale-[0.98] ${
                   user.hasPendingOutgoing
-                    ? 'bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800'
+                    ? 'border border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
                     : 'bg-[#0EA5A4] text-white'
                 }`}
               >
@@ -246,7 +249,7 @@ export const UserProfilePage: React.FC = () => {
                     <Clock className="h-4 w-4" />
                     Requested (Cancel)
                   </>
-                ) : canViewPrivateContent ? (
+                ) : canMessageDirect ? (
                   <>
                     <MessageCircle className="h-4 w-4" />
                     Message
@@ -259,22 +262,35 @@ export const UserProfilePage: React.FC = () => {
                 )}
               </button>
 
-              {!isFriend && !isPrivateAccount && !user.hasPendingOutgoing && (
+              {isFriend ? (
                 <button
                   type="button"
-                  onClick={() => void sendFriendRequest(user)}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-[#F4F5F7] px-4 py-2.5 text-xs font-bold text-[#1F2937] dark:bg-slate-800 dark:text-white"
+                  onClick={() => void removeFriend(user.id)}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-rose-50 px-3.5 py-2.5 text-xs font-bold text-rose-600 dark:bg-rose-950/50 dark:text-rose-300"
+                  title="Remove Contact"
                 >
-                  <Users className="h-4 w-4" />
-                  Add
+                  <UserMinus className="h-4 w-4" />
+                  Remove
                 </button>
+              ) : (
+                !isPrivateAccount &&
+                !user.hasPendingOutgoing && (
+                  <button
+                    type="button"
+                    onClick={() => void sendFriendRequest(user)}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-[#F4F5F7] px-4 py-2.5 text-xs font-bold text-[#1F2937] dark:bg-slate-800 dark:text-white"
+                  >
+                    <Users className="h-4 w-4" />
+                    Add
+                  </button>
+                )
               )}
             </div>
           )}
         </div>
 
-        {/* Private Lock Banner */}
-        {!canViewPrivateContent ? (
+        {/* Private Account notice if no public posts exist either */}
+        {!canMessageDirect && userPosts.length === 0 && rooms.length === 0 ? (
           <div className="mx-5 mt-4 flex flex-col items-center rounded-3xl border border-slate-200 bg-[#F4F5F7]/70 px-6 py-10 text-center dark:border-slate-800 dark:bg-slate-900">
             <span className="mb-3 inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300">
               <Lock className="h-6 w-6" />
@@ -283,7 +299,7 @@ export const UserProfilePage: React.FC = () => {
               This account is private
             </h3>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Send a message request to connect with @{user.username} and unlock their posts and library rooms.
+              Request to connect with @{user.username} to message them and unlock friends-only posts and library rooms.
             </p>
           </div>
         ) : (
@@ -293,7 +309,7 @@ export const UserProfilePage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setTab('posts')}
-                className={`flex items-center justify-center gap-1.5 py-3 border-b-2 transition ${
+                className={`flex items-center justify-center gap-1.5 border-b-2 py-3 transition ${
                   tab === 'posts'
                     ? 'border-[#0EA5A4] text-[#0EA5A4]'
                     : 'border-transparent text-slate-500'
@@ -305,7 +321,7 @@ export const UserProfilePage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setTab('reels')}
-                className={`flex items-center justify-center gap-1.5 py-3 border-b-2 transition ${
+                className={`flex items-center justify-center gap-1.5 border-b-2 py-3 transition ${
                   tab === 'reels'
                     ? 'border-[#0EA5A4] text-[#0EA5A4]'
                     : 'border-transparent text-slate-500'
@@ -317,7 +333,7 @@ export const UserProfilePage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setTab('rooms')}
-                className={`flex items-center justify-center gap-1.5 py-3 border-b-2 transition ${
+                className={`flex items-center justify-center gap-1.5 border-b-2 py-3 transition ${
                   tab === 'rooms'
                     ? 'border-[#0EA5A4] text-[#0EA5A4]'
                     : 'border-transparent text-slate-500'
@@ -329,23 +345,26 @@ export const UserProfilePage: React.FC = () => {
             </div>
 
             {tab === 'posts' && (
-              <div className="p-1">
+              <div className="p-0.5">
                 {gridPosts.length === 0 ? (
-                  <p className="py-12 text-center text-xs text-slate-400">No posts yet.</p>
+                  <p className="py-12 text-center text-xs text-slate-400">No visible posts yet.</p>
                 ) : (
-                  <div className="grid grid-cols-3 gap-1">
+                  <div className="grid grid-cols-3 gap-0.5">
                     {gridPosts.map((p) => (
-                      <div key={p.id} className="group relative aspect-square overflow-hidden bg-slate-100 dark:bg-slate-800">
-                        <SafeImage src={p.imageUrl} alt={p.caption} className="h-full w-full object-cover" />
-                        <button
-                          type="button"
-                          onClick={() => setSyncPost(p)}
-                          className="absolute bottom-1.5 right-1.5 rounded-full bg-slate-900/60 p-1.5 text-white backdrop-blur-sm"
-                          aria-label="Sync post"
-                        >
-                          <RefreshCw className="h-3 w-3" />
-                        </button>
-                      </div>
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => setDetailPost(p)}
+                        className="relative aspect-square overflow-hidden bg-slate-100 text-left dark:bg-slate-800"
+                      >
+                        {p.isTextOnly ? (
+                          <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#0EA5A4] to-[#0E7490] p-2 text-center text-[10px] font-bold text-white line-clamp-4">
+                            {p.caption}
+                          </div>
+                        ) : (
+                          <SafeImage src={p.imageUrl} alt={p.caption} className="h-full w-full object-cover" />
+                        )}
+                      </button>
                     ))}
                   </div>
                 )}
@@ -353,23 +372,21 @@ export const UserProfilePage: React.FC = () => {
             )}
 
             {tab === 'reels' && (
-              <div className="p-1">
+              <div className="p-0.5">
                 {reels.length === 0 ? (
-                  <p className="py-12 text-center text-xs text-slate-400">No reels yet.</p>
+                  <p className="py-12 text-center text-xs text-slate-400">No visible reels yet.</p>
                 ) : (
-                  <div className="grid grid-cols-3 gap-1">
+                  <div className="grid grid-cols-3 gap-0.5">
                     {reels.map((r) => (
-                      <div key={r.id} className="relative aspect-[3/4] overflow-hidden bg-slate-100 dark:bg-slate-800">
+                      <button
+                        key={r.id}
+                        type="button"
+                        onClick={() => setDetailPost(r)}
+                        className="relative aspect-[3/4] overflow-hidden bg-slate-100 dark:bg-slate-800"
+                      >
                         <SafeImage src={r.imageUrl} alt={r.caption} className="h-full w-full object-cover" />
-                        <button
-                          type="button"
-                          onClick={() => setSyncPost(r)}
-                          className="absolute bottom-1.5 right-1.5 rounded-full bg-slate-900/65 p-1.5 text-white"
-                          aria-label="Sync reel"
-                        >
-                          <RefreshCw className="h-3 w-3" />
-                        </button>
-                      </div>
+                        <Film className="absolute bottom-1.5 right-1.5 h-3.5 w-3.5 text-white drop-shadow" />
+                      </button>
                     ))}
                   </div>
                 )}
@@ -417,7 +434,7 @@ export const UserProfilePage: React.FC = () => {
         )}
       </div>
 
-      <SyncTargetSheet post={syncPost} onClose={() => setSyncPost(null)} />
+      <PostDetailModal post={detailPost} onClose={() => setDetailPost(null)} />
     </div>
   );
 };

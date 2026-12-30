@@ -7,13 +7,14 @@ import {
   Copy,
   Edit3,
   Film,
+  Globe,
   Grid3X3,
+  Lock,
   MapPin,
-  MoreVertical,
   QrCode,
   Settings,
-  Shield,
-  Trash2,
+  UserCheck,
+  Users,
 } from 'lucide-react';
 import { APP_NAME } from '../config/brand';
 import { useApp } from '../context/AppContext';
@@ -21,9 +22,16 @@ import { Avatar } from '../components/Avatar';
 import { SafeImage } from '../components/SafeImage';
 import { PullToRefresh } from '../components/PullToRefresh';
 import { IdCardModal } from '../components/modals/IdCardModal';
-import { AudienceModal } from '../components/modals/AudienceModal';
+import { PostDetailModal } from '../components/modals/PostDetailModal';
 import { computeAgeFromDob } from '../utils/username';
-import type { FeedPost } from '../types';
+import type { FeedPost, Visibility } from '../types';
+
+const VIS_ICON: Record<Visibility, React.FC<{ className?: string }>> = {
+  public: Globe,
+  friends: Users,
+  specific: UserCheck,
+  private: Lock,
+};
 
 export const ProfilePage: React.FC = () => {
   const {
@@ -31,8 +39,6 @@ export const ProfilePage: React.FC = () => {
     settings,
     setOverlayView,
     setActiveTab,
-    updatePostAudience,
-    deleteFeedPost,
     triggerRefresh,
     showToast,
   } = useApp();
@@ -40,8 +46,7 @@ export const ProfilePage: React.FC = () => {
   const [copied, setCopied] = useState(false);
   const [showIdCard, setShowIdCard] = useState(false);
   const [tab, setTab] = useState<'posts' | 'reels' | 'rooms'>('posts');
-  const [menuPost, setMenuPost] = useState<FeedPost | null>(null);
-  const [audiencePost, setAudiencePost] = useState<FeedPost | null>(null);
+  const [detailPost, setDetailPost] = useState<FeedPost | null>(null);
 
   const user = state.currentUser;
   if (!user) return null;
@@ -252,19 +257,28 @@ export const ProfilePage: React.FC = () => {
               </p>
             ) : (
               <div className="grid grid-cols-3 gap-0.5 p-0.5">
-                {gridPosts.map((p) => (
-                  <div key={p.id} className="relative aspect-square overflow-hidden bg-slate-100 dark:bg-slate-800">
-                    <SafeImage src={p.imageUrl} alt={p.caption} className="h-full w-full object-cover" />
+                {gridPosts.map((p) => {
+                  const VisIcon = VIS_ICON[p.visibility] ?? Globe;
+                  return (
                     <button
+                      key={p.id}
                       type="button"
-                      onClick={() => setMenuPost(p)}
-                      className="absolute right-1 top-1 inline-flex h-6 w-6 items-center justify-center rounded-full bg-black/55 text-white"
-                      aria-label="Post options"
+                      onClick={() => setDetailPost(p)}
+                      className="relative aspect-square overflow-hidden bg-slate-100 text-left dark:bg-slate-800"
                     >
-                      <MoreVertical className="h-3.5 w-3.5" />
+                      {p.isTextOnly ? (
+                        <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#0EA5A4] to-[#0E7490] p-2 text-center text-[10px] font-bold text-white line-clamp-4">
+                          {p.caption}
+                        </div>
+                      ) : (
+                        <SafeImage src={p.imageUrl} alt={p.caption} className="h-full w-full object-cover" />
+                      )}
+                      <span className="absolute left-1 top-1 inline-flex h-5 w-5 items-center justify-center rounded-full bg-black/55 text-white">
+                        <VisIcon className="h-3 w-3" />
+                      </span>
                     </button>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             ))}
 
@@ -273,19 +287,23 @@ export const ProfilePage: React.FC = () => {
               <p className="py-12 text-center text-xs text-slate-400">No reels published yet.</p>
             ) : (
               <div className="grid grid-cols-3 gap-0.5 p-0.5">
-                {reels.map((r) => (
-                  <div key={r.id} className="relative aspect-[3/4] overflow-hidden bg-slate-100 dark:bg-slate-800">
-                    <SafeImage src={r.imageUrl} alt={r.caption} className="h-full w-full object-cover" />
+                {reels.map((r) => {
+                  const VisIcon = VIS_ICON[r.visibility] ?? Globe;
+                  return (
                     <button
+                      key={r.id}
                       type="button"
-                      onClick={() => setMenuPost(r)}
-                      className="absolute right-1 top-1 inline-flex h-6 w-6 items-center justify-center rounded-full bg-black/55 text-white"
-                      aria-label="Reel options"
+                      onClick={() => setDetailPost(r)}
+                      className="relative aspect-[3/4] overflow-hidden bg-slate-100 dark:bg-slate-800"
                     >
-                      <MoreVertical className="h-3.5 w-3.5" />
+                      <SafeImage src={r.imageUrl} alt={r.caption} className="h-full w-full object-cover" />
+                      <span className="absolute left-1 top-1 inline-flex h-5 w-5 items-center justify-center rounded-full bg-black/55 text-white">
+                        <VisIcon className="h-3 w-3" />
+                      </span>
+                      <Film className="absolute bottom-1.5 right-1.5 h-3.5 w-3.5 text-white drop-shadow" />
                     </button>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             ))}
 
@@ -330,64 +348,7 @@ export const ProfilePage: React.FC = () => {
         </div>
       </PullToRefresh>
 
-      {/* Own Post ⋮ Menu */}
-      {menuPost && (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/45 backdrop-blur-xs"
-          onClick={() => setMenuPost(null)}
-        >
-          <div
-            className="safe-bottom w-full max-w-md space-y-1.5 rounded-t-3xl bg-white p-4 shadow-2xl dark:bg-slate-900"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <button
-              type="button"
-              onClick={() => {
-                const target = menuPost;
-                setMenuPost(null);
-                setAudiencePost(target);
-              }}
-              className="flex w-full items-center gap-3 rounded-2xl bg-[#F4F5F7] px-4 py-3 text-sm font-bold text-[#1F2937] dark:bg-slate-800 dark:text-white"
-            >
-              <Shield className="h-4.5 w-4.5 text-[#0EA5A4]" />
-              Edit Audience
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                const id = menuPost.id;
-                setMenuPost(null);
-                void deleteFeedPost(id);
-              }}
-              className="flex w-full items-center gap-3 rounded-2xl bg-rose-50 px-4 py-3 text-sm font-bold text-rose-600 dark:bg-rose-950/50 dark:text-rose-300"
-            >
-              <Trash2 className="h-4.5 w-4.5" />
-              Delete Post
-            </button>
-            <button
-              type="button"
-              onClick={() => setMenuPost(null)}
-              className="w-full py-2.5 text-center text-xs font-bold text-slate-500"
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
-      )}
-
-      <AudienceModal
-        open={Boolean(audiencePost)}
-        onClose={() => setAudiencePost(null)}
-        initialVisibility={audiencePost?.visibility ?? 'public'}
-        initialAllowedUids={audiencePost?.allowedUids ?? []}
-        title="Edit Post Audience"
-        onSave={async (nextVis, nextAllowed) => {
-          if (audiencePost) {
-            await updatePostAudience(audiencePost.id, nextVis, nextAllowed);
-          }
-        }}
-      />
-
+      <PostDetailModal post={detailPost} onClose={() => setDetailPost(null)} />
       <IdCardModal open={showIdCard} onClose={() => setShowIdCard(false)} />
     </div>
   );

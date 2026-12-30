@@ -1,10 +1,27 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronRight, Globe, ImagePlus, Link2, Loader2, Lock, UserCheck, Users, X } from 'lucide-react';
+import {
+  ChevronRight,
+  Film,
+  Globe,
+  ImagePlus,
+  Loader2,
+  Lock,
+  Tag,
+  Type,
+  UserCheck,
+  Users,
+  X,
+} from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { formatFirebaseError } from '../../utils/firebaseErrors';
-import { compressImageFile, estimateDataUrlKB } from '../../utils/imageCompress';
+import {
+  extractVideoThumbnail,
+  uploadMediaFile,
+} from '../../services/mediaUploadService';
+import { MentionInput } from '../MentionInput';
 import { AudienceModal } from './AudienceModal';
-import type { MediaType, Visibility } from '../../types';
+import { TagPeopleModal } from './TagPeopleModal';
+import type { MediaType, TaggedUser, Visibility } from '../../types';
 
 interface CreatePostModalProps {
   open: boolean;
@@ -14,21 +31,26 @@ interface CreatePostModalProps {
     mediaType: MediaType;
     imageUrl: string;
     videoUrl?: string;
+    isTextOnly?: boolean;
     visibility: Visibility;
     allowedUids?: string[];
+    taggedUsers?: TaggedUser[];
     location?: string;
     suggestedBookTitle?: string;
   }) => Promise<void>;
 }
 
-const AUDIENCE_BADGE: Record<Visibility, { label: string; icon: React.FC<{ className?: string }>; cls: string }> = {
+const AUDIENCE_BADGE: Record<
+  Visibility,
+  { label: string; icon: React.FC<{ className?: string }>; cls: string }
+> = {
   public: {
     label: 'Public (Everyone)',
     icon: Globe,
     cls: 'border-[#0EA5A4]/40 bg-[#E6F6F6] text-[#0B8786] dark:bg-teal-950/60 dark:text-teal-300',
   },
   friends: {
-    label: 'Friends Only',
+    label: 'Private / Friends Only',
     icon: Users,
     cls: 'border-sky-300 bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300',
   },
@@ -49,81 +71,142 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
   onClose,
   onPublish,
 }) => {
-  const { settings } = useApp();
-  const [sourceMode, setSourceMode] = useState<'gallery' | 'url'>('gallery');
-  const [imageUrl, setImageUrl] = useState('');
-  const [videoUrl, setVideoUrl] = useState('');
+  const { state, showToast } = useApp();
+  const isPrivateAccount = Boolean(
+    state.currentUser?.isPrivateProfile ?? state.currentUser?.settings?.privacy?.isPrivateProfile
+  );
+
+  const [mediaType, setMediaType] = useState<MediaType>('post');
+  const [textOnly, setTextOnly] = useState(false);
+  const [pickedFile, setPickedFile] = useState<File | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string>('');
+  const [videoThumbDataUrl, setVideoThumbDataUrl] = useState<string>('');
+  const [uploadProgress, setUploadProgress] = useState<number>(0);
+
   const [caption, setCaption] = useState('');
   const [location, setLocation] = useState('');
   const [bookTitle, setBookTitle] = useState('');
-  const [mediaType, setMediaType] = useState<MediaType>('post');
-  const [visibility, setVisibility] = useState<Visibility>('public');
+  const [visibility, setVisibility] = useState<Visibility>(isPrivateAccount ? 'friends' : 'public');
   const [allowedUids, setAllowedUids] = useState<string[]>([]);
+  const [taggedUsers, setTaggedUsers] = useState<TaggedUser[]>([]);
+
   const [audienceOpen, setAudienceOpen] = useState(false);
+  const [tagOpen, setTagOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
+  // Smart default audience whenever modal opens
   useEffect(() => {
     if (open) {
-      setVisibility(settings.privacy.defaultPostVisibility || 'public');
+      setVisibility(isPrivateAccount ? 'friends' : 'public');
       setAllowedUids([]);
+      setTaggedUsers([]);
       setError(null);
+      setUploadProgress(0);
+    } else {
+      if (previewUrl.startsWith('blob:')) URL.revokeObjectURL(previewUrl);
+      setPreviewUrl('');
+      setPickedFile(null);
+      setVideoThumbDataUrl('');
     }
-  }, [open, settings.privacy.defaultPostVisibility]);
+  }, [open, isPrivateAccount]);
 
   if (!open) return null;
 
+  const isReel = mediaType === 'reel';
+
+  const handleModeChange = (next: MediaType) => {
+    setMediaType(next);
+    setTextOnly(false);
+    if (previewUrl.startsWith('blob:')) URL.revokeObjectURL(previewUrl);
+    setPreviewUrl('');
+    setPickedFile(null);
+    setVideoThumbDataUrl('');
+    setError(null);
+  };
+
   const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setError(null);
-    setBusy(true);
-    try {
-      const compressed = await compressImageFile(file, {
-        maxDimension: 1080,
-        maxBytes: 250 * 1024,
-      });
-      setImageUrl(compressed);
-    } catch (err) {
-      setError(formatFirebaseError(err));
-    } finally {
-      setBusy(false);
+    if (previewUrl.startsWith('blob:')) URL.revokeObjectURL(previewUrl);
+    const localUrl = URL.createObjectURL(file);
+    setPickedFile(file);
+    setPreviewUrl(localUrl);
+    setTextOnly(false);
+
+    if (file.type.startsWith('video/')) {
+      const { dataUrl } = await extractVideoThumbnail(file);
+      setVideoThumbDataUrl(dataUrl);
+    } else {
+      setVideoThumbDataUrl('');
     }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!imageUrl.trim()) {
-      setError('Please pick a photo from your gallery or paste an image URL.');
-      return;
-    }
-    if (!caption.trim()) {
-      setError('Please write a short caption.');
-      return;
-    }
-    setBusy(true);
     setError(null);
+
+    if (!caption.trim()) {
+      setError('Please write a caption.');
+      return;
+    }
+
+    if (!textOnly && !pickedFile) {
+      setError(
+        isReel
+          ? 'Please pick a video from your gallery or camera.'
+          : 'Please pick a photo from your gallery/camera, or switch to Text Only.'
+      );
+      return;
+    }
+
+    setBusy(true);
+    setUploadProgress(0);
     try {
+      let imageUrl = '';
+      let videoUrl: string | undefined;
+
+      if (!textOnly && pickedFile) {
+        const uploaded = await uploadMediaFile(pickedFile, {
+          onProgress: setUploadProgress,
+          extractedThumbDataUrl: videoThumbDataUrl || undefined,
+        });
+        imageUrl = uploaded.thumbnailUrl;
+        if (uploaded.resourceType === 'video') {
+          videoUrl = uploaded.secureUrl;
+        }
+      }
+
       await onPublish({
         caption: caption.trim(),
         mediaType,
-        imageUrl: imageUrl.trim(),
-        ...(videoUrl.trim() ? { videoUrl: videoUrl.trim() } : {}),
+        imageUrl,
+        ...(videoUrl ? { videoUrl } : {}),
+        ...(textOnly ? { isTextOnly: true } : {}),
         visibility,
         allowedUids: visibility === 'specific' ? allowedUids : [],
+        taggedUsers,
         location: location.trim(),
         suggestedBookTitle: bookTitle.trim(),
       });
-      setImageUrl('');
-      setVideoUrl('');
+
       setCaption('');
       setLocation('');
       setBookTitle('');
+      setPickedFile(null);
+      setPreviewUrl('');
+      setVideoThumbDataUrl('');
+      setTaggedUsers([]);
       setAllowedUids([]);
+      setUploadProgress(0);
       onClose();
     } catch (err) {
-      setError(formatFirebaseError(err));
+      const msg = formatFirebaseError(err);
+      setError(msg);
+      showToast(msg, 'slate');
     } finally {
       setBusy(false);
     }
@@ -140,12 +223,12 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
       >
         <form
           onSubmit={handleSubmit}
-          className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 shadow-2xl sm:rounded-3xl animate-slide-up dark:bg-slate-900 safe-bottom"
+          className="safe-bottom max-h-[92vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 shadow-2xl sm:rounded-3xl animate-slide-up dark:bg-slate-900"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="mb-3.5 flex items-center justify-between">
             <h2 className="text-base font-extrabold text-[#1F2937] dark:text-white">
-              New Feed Post / Reel
+              Create {isReel ? 'Reel' : mediaType === 'story' ? 'Story' : 'Post'}
             </h2>
             <button
               type="button"
@@ -163,51 +246,85 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
             </div>
           )}
 
-          {/* Source toggle */}
-          <div className="mb-3 grid grid-cols-2 gap-1 rounded-full bg-[#F4F5F7] p-1 text-xs font-bold dark:bg-slate-800">
-            <button
-              type="button"
-              onClick={() => setSourceMode('gallery')}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-full py-2 transition ${
-                sourceMode === 'gallery'
-                  ? 'bg-white text-[#0EA5A4] shadow-xs dark:bg-slate-900'
-                  : 'text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              <ImagePlus className="h-3.5 w-3.5" />
-              Device Gallery
-            </button>
-            <button
-              type="button"
-              onClick={() => setSourceMode('url')}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-full py-2 transition ${
-                sourceMode === 'url'
-                  ? 'bg-white text-[#0EA5A4] shadow-xs dark:bg-slate-900'
-                  : 'text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              <Link2 className="h-3.5 w-3.5" />
-              Image / Video URL
-            </button>
+          {/* Media Type Selector: Post | Reel | Story */}
+          <div className="mb-3 grid grid-cols-3 gap-1.5 rounded-full bg-[#F4F5F7] p-1 text-xs font-bold dark:bg-slate-800">
+            {(['post', 'reel', 'story'] as MediaType[]).map((mt) => (
+              <button
+                key={mt}
+                type="button"
+                onClick={() => handleModeChange(mt)}
+                className={`rounded-full py-2 capitalize transition ${
+                  mediaType === mt
+                    ? 'bg-white text-[#0EA5A4] shadow-2xs dark:bg-slate-900'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {mt}
+              </button>
+            ))}
           </div>
 
-          {sourceMode === 'gallery' ? (
+          {/* Instagram-style Gallery / Camera Uploader (ZERO paste-URL inputs!) */}
+          {!isReel && (
+            <div className="mb-2.5 flex justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  setTextOnly((v) => !v);
+                  if (!textOnly) {
+                    setPickedFile(null);
+                    setPreviewUrl('');
+                  }
+                }}
+                className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-bold transition ${
+                  textOnly
+                    ? 'bg-[#0EA5A4] text-white'
+                    : 'bg-[#F4F5F7] text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                }`}
+              >
+                <Type className="h-3 w-3" />
+                {textOnly ? 'Text-Only Post On' : 'Text Only'}
+              </button>
+            </div>
+          )}
+
+          {!textOnly ? (
             <div className="mb-3">
               <button
                 type="button"
                 onClick={() => fileRef.current?.click()}
-                className="flex h-44 w-full flex-col items-center justify-center overflow-hidden rounded-2xl border-2 border-dashed border-slate-200 bg-[#FBF8F3] text-slate-500 transition hover:border-[#0EA5A4] dark:border-slate-700 dark:bg-slate-800"
+                className="relative flex h-48 w-full flex-col items-center justify-center overflow-hidden rounded-2xl border-2 border-dashed border-slate-200 bg-[#FBF8F3] text-slate-500 transition hover:border-[#0EA5A4] dark:border-slate-700 dark:bg-slate-800"
               >
-                {imageUrl.startsWith('data:') ? (
-                  <img src={imageUrl} alt="Preview" className="h-full w-full object-cover" />
+                {previewUrl ? (
+                  isReel || pickedFile?.type.startsWith('video/') ? (
+                    <video
+                      src={previewUrl}
+                      poster={videoThumbDataUrl || undefined}
+                      controls
+                      muted
+                      playsInline
+                      className="h-full w-full bg-black object-contain"
+                      onClick={(e) => e.stopPropagation()}
+                    />
+                  ) : (
+                    <img src={previewUrl} alt="Preview" className="h-full w-full object-cover" />
+                  )
                 ) : (
                   <>
-                    <ImagePlus className="mb-1.5 h-7 w-7 text-[#0EA5A4]" />
+                    {isReel ? (
+                      <Film className="mb-1.5 h-8 w-8 text-[#0EA5A4]" />
+                    ) : (
+                      <ImagePlus className="mb-1.5 h-8 w-8 text-[#0EA5A4]" />
+                    )}
                     <span className="text-xs font-bold text-[#1F2937] dark:text-white">
-                      Tap to pick photo
+                      {isReel
+                        ? 'Tap to pick Video from Gallery / Camera'
+                        : 'Tap to pick Photo from Gallery / Camera'}
                     </span>
-                    <span className="mt-0.5 text-[10.5px] text-slate-400">
-                      Auto-compressed ≤ 250 KB
+                    <span className="mt-1 text-[10.5px] text-slate-400">
+                      {isReel
+                        ? 'Auto-generates cover thumbnail • Cloudinary upload'
+                        : 'Auto-compressed • Direct Cloudinary upload'}
                     </span>
                   </>
                 )}
@@ -215,59 +332,57 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
               <input
                 ref={fileRef}
                 type="file"
-                accept="image/*"
+                accept={isReel ? 'video/*' : 'image/*'}
                 onChange={handleFile}
                 className="hidden"
               />
-              {imageUrl.startsWith('data:') && (
-                <p className="mt-1 text-right text-[10.5px] font-semibold text-emerald-700 dark:text-emerald-400">
-                  Compressed: {estimateDataUrlKB(imageUrl)} KB
-                </p>
+              {previewUrl && (
+                <div className="mt-1.5 flex items-center justify-between text-[11px]">
+                  <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                    {pickedFile?.name}
+                    {videoThumbDataUrl ? ' • Cover frame captured' : ''}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => fileRef.current?.click()}
+                    className="font-bold text-[#0EA5A4]"
+                  >
+                    Change
+                  </button>
+                </div>
               )}
             </div>
           ) : (
-            <div className="mb-3 space-y-2">
-              <input
-                type="url"
-                value={imageUrl}
-                onChange={(e) => setImageUrl(e.target.value)}
-                placeholder="Paste image cover URL (https://...)"
-                className="w-full rounded-2xl border border-slate-200 bg-[#F4F5F7] px-3.5 py-2.5 text-sm outline-none focus:border-[#0EA5A4] focus:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-              />
-              <input
-                type="url"
-                value={videoUrl}
-                onChange={(e) => setVideoUrl(e.target.value)}
-                placeholder="Optional video URL for Reels (https://...)"
-                className="w-full rounded-2xl border border-slate-200 bg-[#F4F5F7] px-3.5 py-2.5 text-sm outline-none focus:border-[#0EA5A4] focus:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-              />
+            <div className="mb-3 flex h-28 items-center justify-center rounded-2xl bg-gradient-to-br from-[#0EA5A4] to-[#0E7490] px-5 text-center text-sm font-bold text-white shadow-inner">
+              {caption.trim() || 'Your text post preview appears here...'}
             </div>
           )}
 
-          <div className="space-y-3">
-            <div className="grid grid-cols-3 gap-2">
-              {(['post', 'reel', 'story'] as MediaType[]).map((mt) => (
-                <button
-                  key={mt}
-                  type="button"
-                  onClick={() => setMediaType(mt)}
-                  className={`rounded-full py-2 text-xs font-bold capitalize transition ${
-                    mediaType === mt
-                      ? 'bg-[#0EA5A4] text-white'
-                      : 'bg-[#F4F5F7] text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                  }`}
-                >
-                  {mt}
-                </button>
-              ))}
+          {/* Upload Progress Bar */}
+          {busy && !textOnly && (
+            <div className="mb-3">
+              <div className="mb-1 flex justify-between text-[10.5px] font-bold text-[#0EA5A4]">
+                <span>Uploading {isReel ? 'Reel' : 'Media'}...</span>
+                <span>{uploadProgress}%</span>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                <div
+                  className="h-full rounded-full bg-[#0EA5A4] transition-all duration-150"
+                  style={{ width: `${uploadProgress}%` }}
+                />
+              </div>
             </div>
+          )}
 
-            <textarea
+          <div className="space-y-2.5">
+            {/* Caption with live @mentions autocomplete */}
+            <MentionInput
+              multiline
               rows={2}
               required
               value={caption}
-              onChange={(e) => setCaption(e.target.value)}
-              placeholder="Write a caption... (add #hashtags to help discovery)"
+              onChange={setCaption}
+              placeholder="Write a caption... type @ to mention or # for hashtags"
               className="w-full resize-none rounded-2xl border border-slate-200 bg-[#F4F5F7] px-3.5 py-2.5 text-sm outline-none focus:border-[#0EA5A4] focus:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-white"
             />
 
@@ -289,7 +404,21 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
               />
             </div>
 
-            {/* Audience Selector Pill */}
+            {/* Tag People / Add to Post */}
+            <button
+              type="button"
+              onClick={() => setTagOpen(true)}
+              className="flex w-full items-center justify-between rounded-2xl border border-slate-200 bg-[#F4F5F7] px-3.5 py-2.5 text-xs font-bold text-[#1F2937] dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Tag className="h-4 w-4 text-[#0EA5A4]" />
+                Tag People
+                {taggedUsers.length > 0 && ` (${taggedUsers.length})`}
+              </span>
+              <ChevronRight className="h-4 w-4 text-slate-400" />
+            </button>
+
+            {/* Smart Default Audience Selector */}
             <button
               type="button"
               onClick={() => setAudienceOpen(true)}
@@ -310,10 +439,17 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
             className="mt-4 flex w-full items-center justify-center gap-2 rounded-2xl bg-[#0EA5A4] py-3 text-sm font-bold text-white shadow-sm disabled:opacity-50"
           >
             {busy && <Loader2 className="h-4 w-4 animate-spin" />}
-            Publish {mediaType === 'reel' ? 'Reel' : mediaType === 'story' ? 'Story' : 'Post'}
+            Publish {isReel ? 'Reel' : mediaType === 'story' ? 'Story' : 'Post'}
           </button>
         </form>
       </div>
+
+      <TagPeopleModal
+        open={tagOpen}
+        onClose={() => setTagOpen(false)}
+        initialTagged={taggedUsers}
+        onSave={setTaggedUsers}
+      />
 
       <AudienceModal
         open={audienceOpen}

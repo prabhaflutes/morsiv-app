@@ -1,11 +1,15 @@
 import React, { useMemo, useState } from 'react';
 import {
   ArrowLeftRight,
+  Ban,
   CheckCheck,
   MessageSquarePlus,
   Phone,
   QrCode,
   Search,
+  Trash2,
+  User,
+  UserMinus,
   Users,
   Video,
 } from 'lucide-react';
@@ -30,6 +34,10 @@ export const ChatsPage: React.FC = () => {
     startCall,
     acceptFriendRequest,
     declineFriendRequest,
+    deleteChatForMe,
+    deleteChatCompletely,
+    removeFriend,
+    blockUser,
     createGroupChat,
     openOrCreateDirectChat,
   } = useApp();
@@ -37,6 +45,7 @@ export const ChatsPage: React.FC = () => {
   const [query, setQuery] = useState('');
   const [showIdCard, setShowIdCard] = useState(false);
   const [showGroupModal, setShowGroupModal] = useState(false);
+  const [menuChat, setMenuChat] = useState<ChatThread | null>(null);
   const [groupName, setGroupName] = useState('');
   const [groupMembers, setGroupMembers] = useState<string[]>([]);
 
@@ -334,63 +343,175 @@ export const ChatsPage: React.FC = () => {
               </button>
             </div>
           ) : (
-            filteredChats.map((chat) => (
-              <div
-                key={chat.id}
-                role="button"
-                tabIndex={0}
-                onClick={() => setActiveChatId(chat.id)}
-                onKeyDown={(e) => e.key === 'Enter' && setActiveChatId(chat.id)}
-                className="flex items-center gap-3.5 px-4 py-3.5 transition hover:bg-[#F4F5F7]/65 active:bg-[#F4F5F7]"
-              >
-                <Avatar
-                  initial={chat.initial}
-                  bg={chat.avatarBg}
-                  ink={chat.avatarInk}
-                  photoUrl={chat.photoUrl}
-                  size="md"
-                  online={chat.online}
-                />
+            filteredChats.map((chat) => {
+              const peerId = !chat.isGroup
+                ? chat.memberIds.find((id) => id !== me?.id) ?? null
+                : null;
+              return (
+                <div
+                  key={chat.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setActiveChatId(chat.id)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setMenuChat(chat);
+                  }}
+                  onKeyDown={(e) => e.key === 'Enter' && setActiveChatId(chat.id)}
+                  className="flex items-center gap-3.5 px-4 py-3.5 transition hover:bg-[#F4F5F7]/65 active:bg-[#F4F5F7] dark:hover:bg-slate-900"
+                >
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (peerId) openUserProfile(peerId);
+                    }}
+                    className="shrink-0 rounded-full"
+                    aria-label={`View ${chat.name}'s profile`}
+                  >
+                    <Avatar
+                      initial={chat.initial}
+                      bg={chat.avatarBg}
+                      ink={chat.avatarInk}
+                      photoUrl={chat.photoUrl}
+                      size="md"
+                      online={chat.online}
+                    />
+                  </button>
 
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-baseline gap-1.5">
-                    <span className="truncate text-[16px] font-bold text-[#1F2937]">
-                      {chat.name}
-                    </span>
-                    <span className="shrink-0 text-[13px] font-medium text-slate-500">
-                      {chat.handle}
-                    </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-baseline gap-1.5">
+                      <span className="truncate text-[16px] font-bold text-[#1F2937] dark:text-white">
+                        {chat.name}
+                      </span>
+                      <span className="shrink-0 text-[13px] font-medium text-slate-500">
+                        {chat.handle}
+                      </span>
+                    </div>
+
+                    {chat.previewType === 'synced' && chat.syncedLabel ? (
+                      <div className="mt-1 flex items-center gap-1.5 text-[13px] text-slate-600 dark:text-slate-400">
+                        <ArrowLeftRight className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                        <span className="truncate">{chat.syncedLabel}</span>
+                      </div>
+                    ) : chat.previewType === 'shared_shelf' ? (
+                      <div className="mt-1 flex items-center gap-1 text-[13px] text-slate-600 dark:text-slate-400">
+                        <CheckCheck className="h-4 w-4 shrink-0 text-[#0EA5A4]" />
+                        <span className="truncate">{chat.previewText}</span>
+                      </div>
+                    ) : (
+                      <div className="mt-1 flex items-center gap-1 text-[13px] text-slate-500 dark:text-slate-400">
+                        {chat.isRead && <CheckCheck className="h-3.5 w-3.5 shrink-0 text-[#0EA5A4]" />}
+                        <span className="truncate">{chat.previewText}</span>
+                      </div>
+                    )}
                   </div>
 
-                  {chat.previewType === 'synced' && chat.syncedLabel ? (
-                    <div className="mt-1 flex items-center gap-1.5 text-[13px] text-slate-600">
-                      <ArrowLeftRight className="h-3.5 w-3.5 shrink-0 text-slate-500" />
-                      <span className="truncate">{chat.syncedLabel}</span>
-                    </div>
-                  ) : chat.previewType === 'shared_shelf' ? (
-                    <div className="mt-1 flex items-center gap-1 text-[13px] text-slate-600">
-                      <CheckCheck className="h-4 w-4 shrink-0 text-[#0EA5A4]" />
-                      <span className="truncate">{chat.previewText}</span>
-                    </div>
-                  ) : (
-                    <div className="mt-1 flex items-center gap-1 text-[13px] text-slate-500">
-                      {chat.isRead && <CheckCheck className="h-3.5 w-3.5 shrink-0 text-[#0EA5A4]" />}
-                      <span className="truncate">{chat.previewText}</span>
-                    </div>
-                  )}
+                  <button
+                    type="button"
+                    onClick={(e) => handleQuickCall(chat, 'voice', e)}
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#0EA5A4] hover:bg-[#E6F6F6] dark:hover:bg-teal-950"
+                    aria-label={`Voice call ${chat.name}`}
+                  >
+                    <Phone className="h-[18px] w-[18px]" />
+                  </button>
                 </div>
-
-                <button
-                  type="button"
-                  onClick={(e) => handleQuickCall(chat, 'voice', e)}
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#0EA5A4] hover:bg-[#E6F6F6]"
-                  aria-label={`Voice call ${chat.name}`}
-                >
-                  <Phone className="h-[18px] w-[18px]" />
-                </button>
-              </div>
-            ))
+              );
+            })
           )}
+        </div>
+      )}
+
+      {/* Chat Row Management Menu (right-click / long-press) */}
+      {menuChat && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/45 backdrop-blur-xs"
+          onClick={() => setMenuChat(null)}
+        >
+          <div
+            className="safe-bottom w-full max-w-md space-y-1.5 rounded-t-3xl bg-white p-4 shadow-2xl dark:bg-slate-900"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <p className="px-2 pb-1 text-xs font-extrabold text-slate-500">{menuChat.name}</p>
+            {!menuChat.isGroup && (
+              <button
+                type="button"
+                onClick={() => {
+                  const pid = menuChat.memberIds.find((id) => id !== me?.id);
+                  setMenuChat(null);
+                  if (pid) openUserProfile(pid);
+                }}
+                className="flex w-full items-center gap-3 rounded-2xl bg-[#F4F5F7] px-4 py-3 text-sm font-bold text-[#1F2937] dark:bg-slate-800 dark:text-white"
+              >
+                <User className="h-4.5 w-4.5 text-[#0EA5A4]" />
+                View Profile
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                const id = menuChat.id;
+                setMenuChat(null);
+                void deleteChatForMe(id);
+              }}
+              className="flex w-full items-center gap-3 rounded-2xl bg-[#F4F5F7] px-4 py-3 text-sm font-bold text-[#1F2937] dark:bg-slate-800 dark:text-white"
+            >
+              <Trash2 className="h-4.5 w-4.5 text-amber-600" />
+              Delete Chat for Me
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const id = menuChat.id;
+                setMenuChat(null);
+                void deleteChatCompletely(id);
+              }}
+              className="flex w-full items-center gap-3 rounded-2xl bg-rose-50 px-4 py-3 text-sm font-bold text-rose-600 dark:bg-rose-950/50 dark:text-rose-300"
+            >
+              <Trash2 className="h-4.5 w-4.5" />
+              Delete Chat Completely
+            </button>
+            {!menuChat.isGroup && (() => {
+              const pid = menuChat.memberIds.find((id) => id !== me?.id);
+              const u = state.users.find((x) => x.id === pid);
+              if (!pid) return null;
+              return (
+                <>
+                  {u?.isFriend && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuChat(null);
+                        void removeFriend(pid);
+                      }}
+                      className="flex w-full items-center gap-3 rounded-2xl bg-[#F4F5F7] px-4 py-3 text-sm font-bold text-rose-600 dark:bg-slate-800 dark:text-rose-300"
+                    >
+                      <UserMinus className="h-4.5 w-4.5" />
+                      Delete Contact
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuChat(null);
+                      void blockUser(pid);
+                    }}
+                    className="flex w-full items-center gap-3 rounded-2xl bg-[#F4F5F7] px-4 py-3 text-sm font-bold text-rose-600 dark:bg-slate-800 dark:text-rose-300"
+                  >
+                    <Ban className="h-4.5 w-4.5" />
+                    Block User
+                  </button>
+                </>
+              );
+            })()}
+            <button
+              type="button"
+              onClick={() => setMenuChat(null)}
+              className="w-full py-2.5 text-center text-xs font-bold text-slate-500"
+            >
+              Cancel
+            </button>
+          </div>
         </div>
       )}
 

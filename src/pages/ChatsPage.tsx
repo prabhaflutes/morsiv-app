@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowLeftRight,
   Ban,
+  Check,
   CheckCheck,
   MessageSquarePlus,
   Phone,
@@ -20,6 +21,7 @@ import { Avatar } from '../components/Avatar';
 import { PullToRefresh } from '../components/PullToRefresh';
 import { StoriesBar } from '../components/stories/StoriesBar';
 import { IdCardModal } from '../components/modals/IdCardModal';
+import { formatUserPresence } from '../services/presenceService';
 
 const FOLDERS: ChatFolder[] = ['All', 'Friends', 'Groups', 'Calls', 'Requests'];
 
@@ -351,6 +353,20 @@ export const ChatsPage: React.FC = () => {
               const peerId = !chat.isGroup
                 ? chat.memberIds.find((id) => id !== me?.id) ?? null
                 : null;
+              const peer = peerId ? state.users.find((u) => u.id === peerId) : null;
+              const presence = formatUserPresence(peer);
+              const isMineLast = Boolean(chat.lastMessageSenderId && chat.lastMessageSenderId === me?.id);
+              const tickStatus = chat.lastMessageStatus ?? 'sent';
+              const renderTick = () => {
+                if (!isMineLast) return null;
+                if (tickStatus === 'read') {
+                  return <CheckCheck className="h-3.5 w-3.5 shrink-0 text-[#0D6E68] dark:text-[#22A699]" />;
+                }
+                if (tickStatus === 'delivered') {
+                  return <CheckCheck className="h-3.5 w-3.5 shrink-0 text-slate-400" />;
+                }
+                return <Check className="h-3.5 w-3.5 shrink-0 text-slate-400" />;
+              };
               return (
                 <div
                   key={chat.id}
@@ -379,7 +395,7 @@ export const ChatsPage: React.FC = () => {
                       ink={chat.avatarInk}
                       photoUrl={chat.photoUrl}
                       size="md"
-                      online={chat.online}
+                      online={!chat.isGroup && presence.isOnline}
                     />
                   </button>
 
@@ -400,12 +416,12 @@ export const ChatsPage: React.FC = () => {
                       </div>
                     ) : chat.previewType === 'shared_shelf' ? (
                       <div className="mt-1 flex items-center gap-1 text-[13px] text-slate-600 dark:text-slate-400">
-                        <CheckCheck className="h-4 w-4 shrink-0 text-[#0EA5A4]" />
+                        {renderTick()}
                         <span className="truncate">{chat.previewText}</span>
                       </div>
                     ) : (
                       <div className="mt-1 flex items-center gap-1 text-[13px] text-slate-500 dark:text-slate-400">
-                        {chat.isRead && <CheckCheck className="h-3.5 w-3.5 shrink-0 text-[#0EA5A4]" />}
+                        {renderTick()}
                         <span className="truncate">{chat.previewText}</span>
                       </div>
                     )}

@@ -43,9 +43,10 @@ if (isFirebaseConfigured) {
   });
   authInstance = getAuth(app);
   try {
-    // Keep experimentalForceLongPolling for Capacitor Android WebView + enable offline IndexedDB cache
+    // Keep experimentalForceLongPolling for Capacitor Android WebView + ignoreUndefinedProperties + offline cache
     dbInstance = initializeFirestore(app, {
       experimentalForceLongPolling: true,
+      ignoreUndefinedProperties: true,
       localCache: persistentLocalCache({
         tabManager: persistentMultipleTabManager(),
       }),
@@ -54,6 +55,7 @@ if (isFirebaseConfigured) {
     try {
       dbInstance = initializeFirestore(app, {
         experimentalForceLongPolling: true,
+        ignoreUndefinedProperties: true,
       });
     } catch {
       dbInstance = getFirestore(app);

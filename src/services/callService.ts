@@ -136,13 +136,25 @@ export class ActiveCallController {
     });
     await this.pc.setLocalDescription(offer);
 
-    await setDoc(callRef, {
-      ...opts.callDoc,
-      status: 'ringing',
-      offer: { type: offer.type, sdp: offer.sdp },
+    const sanitizedCallDoc = {
+      callId: opts.callDoc.callId,
+      chatId: opts.callDoc.chatId,
+      type: opts.callDoc.type,
+      callerId: opts.callDoc.callerId,
+      callerName: opts.callDoc.callerName || opts.callDoc.callerHandle?.replace(/^@/, '') || 'User',
+      callerHandle: opts.callDoc.callerHandle ?? '',
+      callerAvatar: opts.callDoc.callerAvatar ?? null,
+      calleeId: opts.callDoc.calleeId,
+      calleeName: opts.callDoc.calleeName || opts.callDoc.calleeHandle?.replace(/^@/, '') || 'User',
+      calleeHandle: opts.callDoc.calleeHandle ?? '',
+      calleeAvatar: opts.callDoc.calleeAvatar ?? null,
+      status: 'ringing' as const,
+      offer: { type: offer.type, sdp: offer.sdp ?? '' },
       answer: null,
       createdAt: Date.now(),
-    });
+    };
+
+    await setDoc(callRef, sanitizedCallDoc);
 
     // 45s unanswered ring timeout
     this.ringTimer = window.setTimeout(() => {

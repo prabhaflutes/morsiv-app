@@ -279,23 +279,52 @@ export const FeedPage: React.FC = () => {
                           <MentionText text={post.caption} mentionClassName="underline text-amber-200 font-extrabold" />
                         </p>
                       </div>
-                    ) : post.videoUrl && !settings.appearance.dataSaver ? (
-                      <video
-                        src={post.videoUrl}
-                        poster={post.imageUrl}
-                        autoPlay
-                        loop
-                        muted={!state.coScroll.voiceOn}
-                        playsInline
-                        className="h-full w-full object-cover"
-                      />
                     ) : (
-                      <SafeImage
-                        src={post.imageUrl}
-                        alt={post.caption}
-                        className="h-full w-full object-cover"
-                        fallbackLabel={post.caption}
-                      />
+                      <div className="relative flex h-full w-full items-center justify-center overflow-hidden bg-black/5 dark:bg-black">
+                        {/* Subtle blurred ambient fill so 16:9, 1:1, and portrait photos feel seamless */}
+                        {post.imageUrl && (
+                          <img
+                            src={post.imageUrl}
+                            alt=""
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover opacity-35 blur-2xl"
+                          />
+                        )}
+                        {post.videoUrl && !settings.appearance.dataSaver ? (
+                          <video
+                            src={post.videoUrl}
+                            poster={post.imageUrl}
+                            autoPlay
+                            loop
+                            muted={!state.coScroll.voiceOn}
+                            playsInline
+                            className={`relative z-10 ${
+                              post.aspectMode === '1:1'
+                                ? 'aspect-square w-full object-cover'
+                                : post.aspectMode === '4:5'
+                                  ? 'aspect-[4/5] max-h-[78vh] w-full object-cover'
+                                  : post.aspectMode === '16:9'
+                                    ? 'aspect-video w-full object-cover'
+                                    : 'h-auto max-h-[78vh] w-full object-contain'
+                            }`}
+                          />
+                        ) : (
+                          <SafeImage
+                            src={post.imageUrl}
+                            alt={post.caption}
+                            className={`relative z-10 ${
+                              post.aspectMode === '1:1'
+                                ? 'aspect-square w-full object-cover'
+                                : post.aspectMode === '4:5'
+                                  ? 'aspect-[4/5] max-h-[78vh] w-full object-cover'
+                                  : post.aspectMode === '16:9'
+                                    ? 'aspect-video w-full object-cover'
+                                    : 'h-auto max-h-[78vh] w-full object-contain'
+                            }`}
+                            fallbackLabel={post.caption}
+                          />
+                        )}
+                      </div>
                     )}
 
                     {/* Double-tap heart burst */}

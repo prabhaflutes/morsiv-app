@@ -21,7 +21,14 @@ import {
 import { MentionInput } from '../MentionInput';
 import { AudienceModal } from './AudienceModal';
 import { TagPeopleModal } from './TagPeopleModal';
-import type { MediaType, TaggedUser, Visibility } from '../../types';
+import type { AspectMode, MediaType, TaggedUser, Visibility } from '../../types';
+
+const ASPECT_MODES: Array<{ id: AspectMode; label: string; cls: string }> = [
+  { id: 'original', label: 'Original', cls: '' },
+  { id: '1:1', label: '1:1', cls: 'aspect-square' },
+  { id: '4:5', label: '4:5', cls: 'aspect-[4/5]' },
+  { id: '16:9', label: '16:9', cls: 'aspect-video' },
+];
 
 interface CreatePostModalProps {
   open: boolean;
@@ -32,6 +39,8 @@ interface CreatePostModalProps {
     imageUrl: string;
     videoUrl?: string;
     isTextOnly?: boolean;
+    aspectRatio?: number;
+    aspectMode?: AspectMode;
     visibility: Visibility;
     allowedUids?: string[];
     taggedUsers?: TaggedUser[];
@@ -78,6 +87,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
 
   const [mediaType, setMediaType] = useState<MediaType>('post');
   const [textOnly, setTextOnly] = useState(false);
+  const [aspectMode, setAspectMode] = useState<AspectMode>('original');
   const [pickedFile, setPickedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string>('');
   const [videoThumbDataUrl, setVideoThumbDataUrl] = useState<string>('');
@@ -100,6 +110,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
   useEffect(() => {
     if (open) {
       setVisibility(isPrivateAccount ? 'friends' : 'public');
+      setAspectMode('original');
       setAllowedUids([]);
       setTaggedUsers([]);
       setError(null);
@@ -119,6 +130,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
   const handleModeChange = (next: MediaType) => {
     setMediaType(next);
     setTextOnly(false);
+    setAspectMode('original');
     if (previewUrl.startsWith('blob:')) URL.revokeObjectURL(previewUrl);
     setPreviewUrl('');
     setPickedFile(null);
@@ -168,6 +180,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
     try {
       let imageUrl = '';
       let videoUrl: string | undefined;
+      let aspectRatio: number | undefined;
 
       if (!textOnly && pickedFile) {
         const uploaded = await uploadMediaFile(pickedFile, {
@@ -175,6 +188,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
           extractedThumbDataUrl: videoThumbDataUrl || undefined,
         });
         imageUrl = uploaded.thumbnailUrl;
+        aspectRatio = uploaded.aspectRatio;
         if (uploaded.resourceType === 'video') {
           videoUrl = uploaded.secureUrl;
         }
@@ -186,6 +200,8 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
         imageUrl,
         ...(videoUrl ? { videoUrl } : {}),
         ...(textOnly ? { isTextOnly: true } : {}),
+        ...(aspectRatio ? { aspectRatio } : {}),
+        aspectMode,
         visibility,
         allowedUids: visibility === 'specific' ? allowedUids : [],
         taggedUsers,
@@ -289,11 +305,11 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
           )}
 
           {!textOnly ? (
-            <div className="mb-3">
+            <div className="mb-3 space-y-2">
               <button
                 type="button"
                 onClick={() => fileRef.current?.click()}
-                className="relative flex h-48 w-full flex-col items-center justify-center overflow-hidden rounded-2xl border-2 border-dashed border-slate-200 bg-[#FBF8F3] text-slate-500 transition hover:border-[#0EA5A4] dark:border-slate-700 dark:bg-slate-800"
+                className="relative flex max-h-64 min-h-[12rem] w-full flex-col items-center justify-center overflow-hidden rounded-2xl border-2 border-dashed border-slate-200 bg-neutral-950/90 text-slate-500 transition hover:border-[#0EA5A4] dark:border-slate-700 dark:bg-black"
               >
                 {previewUrl ? (
                   isReel || pickedFile?.type.startsWith('video/') ? (
@@ -303,11 +319,31 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
                       controls
                       muted
                       playsInline
-                      className="h-full w-full bg-black object-contain"
+                      className={`max-h-64 w-full bg-black ${
+                        aspectMode === '1:1'
+                          ? 'aspect-square object-cover'
+                          : aspectMode === '4:5'
+                            ? 'aspect-[4/5] object-cover'
+                            : aspectMode === '16:9'
+                              ? 'aspect-video object-cover'
+                              : 'object-contain'
+                      }`}
                       onClick={(e) => e.stopPropagation()}
                     />
                   ) : (
-                    <img src={previewUrl} alt="Preview" className="h-full w-full object-cover" />
+                    <img
+                      src={previewUrl}
+                      alt="Preview"
+                      className={`max-h-64 w-full ${
+                        aspectMode === '1:1'
+                          ? 'aspect-square object-cover'
+                          : aspectMode === '4:5'
+                            ? 'aspect-[4/5] object-cover'
+                            : aspectMode === '16:9'
+                              ? 'aspect-video object-cover'
+                              : 'object-contain'
+                      }`}
+                    />
                   )
                 ) : (
                   <>
@@ -337,18 +373,36 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
                 className="hidden"
               />
               {previewUrl && (
-                <div className="mt-1.5 flex items-center justify-between text-[11px]">
-                  <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                    {pickedFile?.name}
-                    {videoThumbDataUrl ? ' • Cover frame captured' : ''}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => fileRef.current?.click()}
-                    className="font-bold text-[#0EA5A4]"
-                  >
-                    Change
-                  </button>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                      {pickedFile?.name}
+                      {videoThumbDataUrl ? ' • Cover frame captured' : ''}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => fileRef.current?.click()}
+                      className="font-bold text-[#0EA5A4]"
+                    >
+                      Change
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {ASPECT_MODES.map((am) => (
+                      <button
+                        key={am.id}
+                        type="button"
+                        onClick={() => setAspectMode(am.id)}
+                        className={`flex-1 rounded-full py-1.5 text-[11px] font-bold transition ${
+                          aspectMode === am.id
+                            ? 'bg-[#0EA5A4] text-white'
+                            : 'bg-[#F4F5F7] text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                        }`}
+                      >
+                        {am.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>

@@ -126,6 +126,9 @@ export interface UserProfile {
   avatarInk: string;
   photoUrl?: string; // compressed data URL <= 70KB
   online: boolean;
+  isOnline?: boolean;
+  lastSeen?: unknown;
+  lastSeenMs?: number;
   bio: string;
   dob?: string;
   city?: string;
@@ -281,6 +284,8 @@ export interface AppNotification {
   createdAtMs: number;
 }
 
+export type AspectMode = 'original' | '1:1' | '4:5' | '16:9';
+
 export interface FeedPost {
   id: string;
   authorId: string;
@@ -294,6 +299,8 @@ export interface FeedPost {
   imageUrl: string;
   videoUrl?: string;
   isTextOnly?: boolean;
+  aspectRatio?: number;
+  aspectMode?: AspectMode;
   caption: string;
   location?: string;
   hashtags?: string[];
@@ -335,6 +342,8 @@ export interface ChatMessage {
   timestamp: string;
   createdAtMs?: number;
   status: 'sending' | 'sent' | 'read' | 'failed';
+  deliveredTo?: string[];
+  readBy?: string[];
   e2eeState?: 'encrypted' | 'legacy' | 'undecryptable' | 'pending_peer_key';
   unsent?: boolean;
   deletedFor?: string[];
@@ -365,6 +374,8 @@ export interface ChatThread {
   folder: 'Friends' | 'Groups' | 'Requests';
   previewText: string;
   lastMessageEncrypted?: EncryptedPayload | null;
+  lastMessageStatus?: 'sent' | 'delivered' | 'read';
+  lastMessageSenderId?: string;
   previewType: 'text' | 'shared_shelf' | 'missed_video' | 'missed_voice' | 'synced' | 'request';
   previewMeta?: string;
   isRead?: boolean;
@@ -384,12 +395,12 @@ export interface CallDoc {
   type: CallType;
   callerId: string;
   callerName: string;
-  callerHandle?: string;
-  callerAvatar?: string;
+  callerHandle?: string | null;
+  callerAvatar?: string | null;
   calleeId: string;
   calleeName: string;
-  calleeHandle?: string;
-  calleeAvatar?: string;
+  calleeHandle?: string | null;
+  calleeAvatar?: string | null;
   status: CallStatus;
   offer?: RTCSessionDescriptionInit | null;
   answer?: RTCSessionDescriptionInit | null;
@@ -460,6 +471,8 @@ export interface Story {
   authorAvatar?: string;
   type: 'image' | 'video' | 'text';
   mediaUrl?: string;
+  aspectRatio?: number;
+  aspectMode?: AspectMode;
   text?: string;
   bgStyle?: string;
   caption?: string;

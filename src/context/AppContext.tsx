@@ -46,6 +46,13 @@ import {
   startWebAudioRingback,
   startWebAudioRingtone,
 } from '../services/callService';
+import { startPresenceManager } from '../services/presenceService';
+import {
+  initLocalNotifications,
+  notifyIncomingCall,
+  notifyNewMessage,
+  notifySocial,
+} from '../services/notificationService';
 import {
   addItemToRoomShelf,
   addShelfToRoom,
@@ -58,6 +65,7 @@ import {
   DEFAULT_USER_SETTINGS,
   type AppState,
   type AppViewOverlay,
+  type AspectMode,
   type CallDoc,
   type CallSession,
   type CallType,
@@ -226,6 +234,8 @@ interface AppContextValue {
   createStory: (opts: {
     type: 'image' | 'video' | 'text';
     mediaUrl?: string;
+    aspectRatio?: number;
+    aspectMode?: AspectMode;
     text?: string;
     bgStyle?: string;
     caption?: string;
@@ -284,6 +294,8 @@ interface AppContextValue {
     imageUrl: string;
     videoUrl?: string;
     isTextOnly?: boolean;
+    aspectRatio?: number;
+    aspectMode?: AspectMode;
     visibility: Visibility;
     allowedUids?: string[];
     taggedUsers?: TaggedUser[];
@@ -514,6 +526,45 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     () => mergeSettings(currentUser?.settings),
     [currentUser?.settings]
   );
+
+  // Refs used inside Firestore snapshot callbacks without forcing re-subscriptions
+  const activeChatIdRef = useRef<string | null>(null);
+  const settingsRef = useRef<UserSettings>(settings);
+  const seenChatsInitRef = useRef(false);
+  const lastChatUpdatedRef = useRef<Map<string, number>>(new Map());
+  const seenReqsInitRef = useRef(false);
+  const seenReqIdsRef = useRef<Set<string>>(new Set());
+  const seenNotifsInitRef = useRef(false);
+  const seenNotifIdsRef = useRef<Set<string>>(new Set());
+  const notifiedCallIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    activeChatIdRef.current = activeChatId;
+  }, [activeChatId]);
+
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+
+  // Real Android Capacitor foreground/background presence + 45s heartbeat
+  useEffect(() => {
+    if (!currentUser?.id || !isFirebaseConfigured) return;
+    return startPresenceManager(currentUser.id, settings.privacy.onlineStatus !== false);
+  }, [currentUser?.id, settings.privacy.onlineStatus]);
+
+  // Initialize native Android local notification channels + tap navigation
+  useEffect(() => {
+    if (!currentUser?.id) return;
+    void initLocalNotifications((extra) => {
+      if (extra.kind === 'message' && extra.chatId) {
+        setOverlayView('none');
+        setActiveTabState('chats');
+        setActiveChatId(extra.chatId);
+      } else if (extra.kind === 'social' && extra.userId) {
+        openUserProfile(extra.userId);
+      }
+    });
+  }, [currentUser?.id, openUserProfile]);
 
   // Apply Light / Dark / System theme and Text Size globally
   useEffect(() => {
@@ -786,10 +837,58 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const list = snap.docs
             .map((d) => ({ id: d.id, ...(d.data() as Omit<FriendRequest, 'id'>) }))
             .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+          if (seenReqsInitRef.current && settingsRef.current.notifications.master && settingsRef.current.notifications.friendRequests) {
+            list.forEach((req) => {
+              if (
+                req.toUid === uid &&
+                req.status === 'pending' &&
+                !seenReqIdsRef.current.has(req.id)
+              ) {
+                void notifySocial({
+                  title: 'New Contact Request',
+                  body: `${req.fromName} (@${req.fromUsername}) wants to connect`,
+                  userId: req.fromUid,
+                });
+                showToast(`${req.fromName} sent a request`);
+              }
+            });
+          }
+          seenReqIdsRef.current = new Set(list.map((r) => r.id));
+          seenReqsInitRef.current = true;
           setFriendRequests(list);
           markReady('requests');
         },
         () => markReady('requests')
+      )
+    );
+
+    // 2b. Social notifications (@mentions, post tags)
+    unsubs.push(
+      onSnapshot(
+        collection(db, 'users', uid, 'notifications'),
+        (snap) => {
+          if (seenNotifsInitRef.current && settingsRef.current.notifications.master) {
+            snap.docChanges().forEach((change) => {
+              if (change.type === 'added' && !seenNotifIdsRef.current.has(change.doc.id)) {
+                const n = change.doc.data() as {
+                  title?: string;
+                  text?: string;
+                  fromName?: string;
+                  fromUid?: string;
+                  type?: string;
+                };
+                void notifySocial({
+                  title: n.type === 'tag' ? 'Tagged in a post' : 'New Mention',
+                  body: n.text || `${n.fromName ?? 'Someone'} mentioned you`,
+                  userId: n.fromUid,
+                });
+              }
+            });
+          }
+          seenNotifIdsRef.current = new Set(snap.docs.map((d) => d.id));
+          seenNotifsInitRef.current = true;
+        },
+        () => {}
       )
     );
 
@@ -936,7 +1035,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       )
     );
 
-    // 8. Chats involving me
+    // 8. Chats involving me (also marks delivered status & fires local message notifications for recipient)
     unsubs.push(
       onSnapshot(
         query(collection(db, 'chats'), where('memberIds', 'array-contains', uid)),
@@ -948,6 +1047,47 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               ...(d.data() as Omit<ChatThread, 'id' | 'messages'>),
             }))
             .sort((a, b) => (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0));
+
+          list.forEach((c) => {
+            // CRITICAL: Only recipient marks delivered — sender NEVER marks their own message delivered!
+            if (
+              c.lastMessageSenderId &&
+              c.lastMessageSenderId !== uid &&
+              c.lastMessageStatus === 'sent' &&
+              db
+            ) {
+              void updateDoc(doc(db, 'chats', c.id), {
+                lastMessageStatus: 'delivered',
+              }).catch(() => {});
+            }
+
+            // Fire local notification only after initial load for brand-new incoming updates
+            const prevTs = lastChatUpdatedRef.current.get(c.id) ?? 0;
+            const nextTs = c.updatedAtMs ?? 0;
+            if (
+              seenChatsInitRef.current &&
+              nextTs > prevTs &&
+              c.lastMessageSenderId &&
+              c.lastMessageSenderId !== uid
+            ) {
+              const viewingThisChat =
+                activeChatIdRef.current === c.id && document.visibilityState === 'visible';
+              const s = settingsRef.current;
+              if (!viewingThisChat && s.notifications.master && s.notifications.messages) {
+                void notifyNewMessage({
+                  senderName: c.name || 'New message',
+                  body:
+                    c.previewText && c.previewText !== 'Encrypted message'
+                      ? c.previewText
+                      : 'New encrypted message',
+                  chatId: c.id,
+                  soundEnabled: s.notifications.soundsHaptics,
+                });
+              }
+            }
+            lastChatUpdatedRef.current.set(c.id, nextTs);
+          });
+          seenChatsInitRef.current = true;
           setRawChats(list);
           markReady('chats');
         },
@@ -1019,7 +1159,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [currentUser?.id]);
 
-  // Play / stop gentle ringtone + vibration for incoming calls, ringback for outgoing
+  // Play / stop gentle ringtone + vibration + system notification for incoming calls, ringback for outgoing
   useEffect(() => {
     if (incomingCall && !callSession) {
       stopRingtoneRef.current?.();
@@ -1028,6 +1168,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         navigator.vibrate?.([400, 200, 400]);
       } catch {
         // Ignore on unsupported devices
+      }
+      if (notifiedCallIdRef.current !== incomingCall.callId && settingsRef.current.notifications.master) {
+        notifiedCallIdRef.current = incomingCall.callId;
+        void notifyIncomingCall({
+          callerName: incomingCall.callerName || 'Someone',
+          type: incomingCall.type,
+          callId: incomingCall.callId,
+        });
       }
     } else {
       stopRingtoneRef.current?.();
@@ -1053,9 +1201,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [callSession?.callId, callSession?.direction, callSession?.status, callSession?.error]);
 
-  // Real-time messages listener for active open chat
+  // Real-time messages listener for active open chat + real delivered/read receipts
   useEffect(() => {
     if (!db || !activeChatId || !currentUser) return;
+    const myUid = currentUser.id;
     const unsub = onSnapshot(
       collection(db, 'chats', activeChatId, 'messages'),
       (snap) => {
@@ -1063,11 +1212,54 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           .map((d) => ({ id: d.id, ...(d.data() as Omit<ChatMessage, 'id'>) }))
           .sort((a, b) => (a.createdAtMs ?? 0) - (b.createdAtMs ?? 0));
         setRawActiveMessages((prev) => ({ ...prev, [activeChatId]: msgs }));
+
+        // Mark deliveredTo & readBy ONLY on incoming messages (sender NEVER marks their own!)
+        if (!db) return;
+        const canSendRead =
+          document.visibilityState === 'visible' &&
+          settingsRef.current.privacy.readReceipts !== false;
+        const chatMeta = rawChats.find((c) => c.id === activeChatId);
+        const peerId = chatMeta && !chatMeta.isGroup
+          ? chatMeta.memberIds.find((id) => id !== myUid)
+          : null;
+        const peer = peerId ? rawUsers.find((u) => u.id === peerId) : null;
+        const bothAllowRead =
+          canSendRead && (!peer || peer.settings?.privacy?.readReceipts !== false);
+
+        let markedAnyRead = false;
+        msgs.forEach((m) => {
+          if (m.senderId === myUid || m.unsent) return;
+          const deliveredTo = Array.isArray(m.deliveredTo) ? m.deliveredTo : [];
+          const readBy = Array.isArray(m.readBy) ? m.readBy : [];
+          const needsDelivered = !deliveredTo.includes(myUid);
+          const needsRead = bothAllowRead && !readBy.includes(myUid);
+          if (needsDelivered || needsRead) {
+            const patch: Record<string, unknown> = {};
+            if (needsDelivered) patch.deliveredTo = arrayUnion(myUid);
+            if (needsRead) {
+              patch.readBy = arrayUnion(myUid);
+              markedAnyRead = true;
+            }
+            void updateDoc(doc(db!, 'chats', activeChatId, 'messages', m.id), patch).catch(() => {});
+          }
+        });
+
+        if (
+          markedAnyRead ||
+          (bothAllowRead &&
+            chatMeta?.lastMessageSenderId &&
+            chatMeta.lastMessageSenderId !== myUid &&
+            chatMeta.lastMessageStatus !== 'read')
+        ) {
+          void updateDoc(doc(db!, 'chats', activeChatId), {
+            lastMessageStatus: 'read',
+          }).catch(() => {});
+        }
       },
       (err) => showToast(formatFirebaseError(err), 'slate')
     );
     return () => unsub();
-  }, [activeChatId, currentUser, showToast]);
+  }, [activeChatId, currentUser, rawChats, rawUsers, showToast]);
 
   // Decrypt active chat messages whenever raw messages / peer key / local key updates
   useEffect(() => {
@@ -1522,7 +1714,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       peerId: callDoc.callerId,
       peerName: callDoc.callerName,
       peerHandle: callDoc.callerHandle ?? '',
-      peerAvatar: callDoc.callerAvatar,
+      peerAvatar: callDoc.callerAvatar ?? undefined,
       peerInitial: callDoc.callerName.charAt(0).toUpperCase() || 'M',
       peerAvatarBg: '#E6F6F6',
       peerAvatarInk: '#0B6362',
@@ -1768,6 +1960,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       imageUrl,
       videoUrl,
       isTextOnly,
+      aspectRatio,
+      aspectMode,
       visibility,
       allowedUids,
       taggedUsers,
@@ -1791,6 +1985,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           imageUrl,
           ...(videoUrl ? { videoUrl } : {}),
           ...(isTextOnly ? { isTextOnly: true } : {}),
+          ...(aspectRatio ? { aspectRatio } : {}),
+          aspectMode: aspectMode ?? 'original',
           caption: caption.trim(),
           hashtags: extractHashtags(caption),
           taggedUsers: safeTagged,
@@ -2387,14 +2583,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             senderName: currentUser.name,
             timestamp: nowTimeLabel(),
             createdAtMs: now,
-            status: 'read',
+            status: 'sent',
+            deliveredTo: [],
+            readBy: [currentUser.id],
           });
 
           await updateDoc(doc(db, 'chats', chatId), {
             lastMessageEncrypted: encrypted,
+            lastMessageStatus: 'sent',
+            lastMessageSenderId: currentUser.id,
             previewText: 'Encrypted message',
             previewType: 'text',
-            isRead: true,
+            isRead: false,
             updatedAtMs: now,
           });
         } else {
@@ -2407,12 +2607,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...(replyTo ? { replyTo } : {}),
             timestamp: nowTimeLabel(),
             createdAtMs: now,
-            status: 'read',
+            status: 'sent',
+            deliveredTo: [],
+            readBy: [currentUser.id],
           });
           await updateDoc(doc(db, 'chats', chatId), {
+            lastMessageStatus: 'sent',
+            lastMessageSenderId: currentUser.id,
             previewText: clean,
             previewType: 'text',
-            isRead: true,
+            isRead: false,
             updatedAtMs: now,
           });
         }
@@ -3104,7 +3308,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const createStory: AppContextValue['createStory'] = useCallback(
-    async ({ type, mediaUrl, text, bgStyle, caption, visibility, allowedUids }) => {
+    async ({ type, mediaUrl, aspectRatio, aspectMode, text, bgStyle, caption, visibility, allowedUids }) => {
       if (!db || !currentUser) return;
       const now = Date.now();
       const expiresAt = now + 24 * 60 * 60 * 1000;
@@ -3119,6 +3323,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...(currentUser.photoUrl ? { authorAvatar: currentUser.photoUrl } : {}),
           type,
           ...(mediaUrl ? { mediaUrl } : {}),
+          ...(aspectRatio ? { aspectRatio } : {}),
+          aspectMode: aspectMode ?? 'original',
           ...(text ? { text } : {}),
           ...(bgStyle ? { bgStyle } : {}),
           ...(caption?.trim() ? { caption: caption.trim() } : {}),

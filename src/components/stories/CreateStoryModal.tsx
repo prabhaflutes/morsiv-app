@@ -14,7 +14,14 @@ import { useApp } from '../../context/AppContext';
 import { uploadMediaFile } from '../../services/mediaUploadService';
 import { formatFirebaseError } from '../../utils/firebaseErrors';
 import { AudienceModal } from '../modals/AudienceModal';
-import type { Visibility } from '../../types';
+import type { AspectMode, Visibility } from '../../types';
+
+const STORY_ASPECTS: Array<{ id: AspectMode; label: string }> = [
+  { id: 'original', label: 'Original' },
+  { id: '1:1', label: '1:1' },
+  { id: '4:5', label: '4:5' },
+  { id: '16:9', label: '16:9' },
+];
 
 interface CreateStoryModalProps {
   open: boolean;
@@ -36,6 +43,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({ open, onClos
   );
 
   const [mode, setMode] = useState<'image' | 'video' | 'text'>('image');
+  const [aspectMode, setAspectMode] = useState<AspectMode>('original');
   const [pickedFile, setPickedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState('');
   const [caption, setCaption] = useState('');
@@ -52,6 +60,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({ open, onClos
   useEffect(() => {
     if (open) {
       setVisibility(isPrivateAccount ? 'friends' : 'public');
+      setAspectMode('original');
       setAllowedUids([]);
       setError(null);
       setProgress(0);
@@ -117,14 +126,18 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({ open, onClos
     setProgress(0);
     try {
       let mediaUrl: string | undefined;
+      let aspectRatio: number | undefined;
       if (mode !== 'text' && pickedFile) {
         const res = await uploadMediaFile(pickedFile, { onProgress: setProgress });
         mediaUrl = res.secureUrl;
+        aspectRatio = res.aspectRatio;
       }
 
       await createStory({
         type: mode,
         mediaUrl,
+        ...(aspectRatio ? { aspectRatio } : {}),
+        aspectMode,
         text: mode === 'text' ? storyText.trim() : undefined,
         bgStyle: mode === 'text' ? bgPreset.style : undefined,
         caption: mode !== 'text' ? caption.trim() : undefined,
@@ -254,7 +267,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({ open, onClos
               <button
                 type="button"
                 onClick={() => fileRef.current?.click()}
-                className="flex h-56 w-full flex-col items-center justify-center overflow-hidden rounded-3xl border-2 border-dashed border-slate-200 bg-[#FBF8F3] text-slate-500 hover:border-[#0D6E68] dark:border-slate-700 dark:bg-slate-800"
+                className="flex max-h-64 min-h-[13rem] w-full flex-col items-center justify-center overflow-hidden rounded-3xl border-2 border-dashed border-slate-200 bg-neutral-950/90 text-slate-500 hover:border-[#0D6E68] dark:border-slate-700 dark:bg-black"
               >
                 {previewUrl ? (
                   mode === 'video' ? (
@@ -263,11 +276,31 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({ open, onClos
                       controls
                       muted
                       playsInline
-                      className="h-full w-full bg-black object-contain"
+                      className={`max-h-64 w-full bg-black ${
+                        aspectMode === '1:1'
+                          ? 'aspect-square object-cover'
+                          : aspectMode === '4:5'
+                            ? 'aspect-[4/5] object-cover'
+                            : aspectMode === '16:9'
+                              ? 'aspect-video object-cover'
+                              : 'object-contain'
+                      }`}
                       onClick={(e) => e.stopPropagation()}
                     />
                   ) : (
-                    <img src={previewUrl} alt="Story preview" className="h-full w-full object-cover" />
+                    <img
+                      src={previewUrl}
+                      alt="Story preview"
+                      className={`max-h-64 w-full ${
+                        aspectMode === '1:1'
+                          ? 'aspect-square object-cover'
+                          : aspectMode === '4:5'
+                            ? 'aspect-[4/5] object-cover'
+                            : aspectMode === '16:9'
+                              ? 'aspect-video object-cover'
+                              : 'object-contain'
+                      }`}
+                    />
                   )
                 ) : (
                   <>
@@ -291,6 +324,24 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({ open, onClos
                 onChange={handlePickFile}
                 className="hidden"
               />
+              {previewUrl && (
+                <div className="flex items-center gap-1.5">
+                  {STORY_ASPECTS.map((am) => (
+                    <button
+                      key={am.id}
+                      type="button"
+                      onClick={() => setAspectMode(am.id)}
+                      className={`flex-1 rounded-full py-1.5 text-[11px] font-bold transition ${
+                        aspectMode === am.id
+                          ? 'bg-[#0D6E68] text-white dark:bg-[#22A699]'
+                          : 'bg-[#F4F5F7] text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                      }`}
+                    >
+                      {am.label}
+                    </button>
+                  ))}
+                </div>
+              )}
               <input
                 type="text"
                 maxLength={140}

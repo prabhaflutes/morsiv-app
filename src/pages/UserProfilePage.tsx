@@ -21,6 +21,7 @@ import { SafeImage } from '../components/SafeImage';
 import { Library3DScene } from '../components/library/Library3DScene';
 import { PostDetailModal } from '../components/modals/PostDetailModal';
 import { fetchVisibleLibraryRoomsForUser } from '../services/libraryService';
+import { formatUserPresence } from '../services/presenceService';
 import type { FeedPost, LibraryRoom } from '../types';
 
 export const UserProfilePage: React.FC = () => {
@@ -147,7 +148,7 @@ export const UserProfilePage: React.FC = () => {
               @{user.username}
             </h1>
             <p className="text-[10.5px] font-medium text-slate-400">
-              {isPrivateAccount ? 'Private Account' : 'Public Profile'}
+              {formatUserPresence(user).label || (isPrivateAccount ? 'Private Account' : 'Public Profile')}
             </p>
           </div>
         </div>
@@ -183,7 +184,7 @@ export const UserProfilePage: React.FC = () => {
               ink={user.avatarInk}
               photoUrl={user.photoUrl}
               size="lg"
-              online={user.online}
+              online={formatUserPresence(user).isOnline}
             />
             <div className="grid flex-1 grid-cols-3 gap-2 text-center">
               <div>

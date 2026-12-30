@@ -270,8 +270,17 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
         </div>
       </div>
 
-      {/* Story Canvas + Left/Right Tap Zones */}
-      <div className="relative flex flex-1 items-center justify-center overflow-hidden">
+      {/* Story Canvas + Left/Right Tap Zones (WhatsApp-style free aspect ratio) */}
+      <div className="relative flex flex-1 items-center justify-center overflow-hidden bg-neutral-950">
+        {currentStory.type !== 'text' && currentStory.mediaUrl && currentStory.type === 'image' && (
+          <img
+            src={currentStory.mediaUrl}
+            alt=""
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover opacity-35 blur-2xl"
+          />
+        )}
+
         {currentStory.type === 'text' ? (
           <div
             className="flex h-full w-full items-center justify-center px-8 text-center"
@@ -296,13 +305,29 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
               const d = e.currentTarget.duration;
               if (d && Number.isFinite(d)) setVideoDurationMs(Math.min(31000, d * 1000));
             }}
-            className="h-full w-full object-contain"
+            className={`relative z-10 ${
+              currentStory.aspectMode === '1:1'
+                ? 'aspect-square w-full object-cover'
+                : currentStory.aspectMode === '4:5'
+                  ? 'aspect-[4/5] max-h-full w-full object-cover'
+                  : currentStory.aspectMode === '16:9'
+                    ? 'aspect-video w-full object-cover'
+                    : 'max-h-full max-w-full object-contain'
+            }`}
           />
         ) : (
           <SafeImage
             src={currentStory.mediaUrl ?? ''}
             alt={currentStory.caption ?? 'Story'}
-            className="h-full w-full object-contain"
+            className={`relative z-10 ${
+              currentStory.aspectMode === '1:1'
+                ? 'aspect-square w-full object-cover'
+                : currentStory.aspectMode === '4:5'
+                  ? 'aspect-[4/5] max-h-full w-full object-cover'
+                  : currentStory.aspectMode === '16:9'
+                    ? 'aspect-video w-full object-cover'
+                    : 'max-h-full max-w-full object-contain'
+            }`}
           />
         )}
 

@@ -5,6 +5,7 @@ export interface CloudinaryUploadResult {
   thumbnailUrl: string;
   resourceType: 'image' | 'video';
   durationSec?: number;
+  aspectRatio?: number;
 }
 
 export function isCloudinaryConfigured(): boolean {
@@ -13,10 +14,30 @@ export function isCloudinaryConfigured(): boolean {
   return Boolean(cloud && preset);
 }
 
+export function measureImageAspectRatio(file: File): Promise<number | undefined> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const ratio = img.naturalHeight > 0 ? +(img.naturalWidth / img.naturalHeight).toFixed(4) : undefined;
+      URL.revokeObjectURL(url);
+      resolve(ratio);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve(undefined);
+    };
+    img.src = url;
+  });
+}
+
 /**
- * Extracts a JPEG cover frame from a local video file via HTML5 <video> + <canvas>.
+ * Extracts a JPEG cover frame from a local video file via HTML5 <video> + <canvas>
+ * while preserving the video's exact original aspect ratio.
  */
-export function extractVideoThumbnail(file: File): Promise<{ dataUrl: string; durationSec?: number }> {
+export function extractVideoThumbnail(
+  file: File
+): Promise<{ dataUrl: string; durationSec?: number; aspectRatio?: number }> {
   return new Promise((resolve) => {
     const url = URL.createObjectURL(file);
     const video = document.createElement('video');
@@ -26,27 +47,31 @@ export function extractVideoThumbnail(file: File): Promise<{ dataUrl: string; du
     video.src = url;
 
     let settled = false;
-    const finish = (dataUrl: string, durationSec?: number) => {
+    const finish = (dataUrl: string, durationSec?: number, aspectRatio?: number) => {
       if (settled) return;
       settled = true;
       URL.revokeObjectURL(url);
-      resolve({ dataUrl, durationSec });
+      resolve({ dataUrl, durationSec, aspectRatio });
     };
 
-    const timer = window.setTimeout(() => finish('', undefined), 4500);
+    const timer = window.setTimeout(() => finish('', undefined, undefined), 4500);
 
     video.onloadedmetadata = () => {
+      const ratio =
+        video.videoHeight > 0 ? +(video.videoWidth / video.videoHeight).toFixed(4) : undefined;
       const targetTime = Math.min(0.6, Math.max(0.05, (video.duration || 1) * 0.15));
       try {
         video.currentTime = targetTime;
       } catch {
         window.clearTimeout(timer);
-        finish('', video.duration || undefined);
+        finish('', video.duration || undefined, ratio);
       }
     };
 
     video.onseeked = () => {
       window.clearTimeout(timer);
+      const ratio =
+        video.videoHeight > 0 ? +(video.videoWidth / video.videoHeight).toFixed(4) : undefined;
       try {
         const canvas = document.createElement('canvas');
         const maxW = 720;
@@ -55,20 +80,20 @@ export function extractVideoThumbnail(file: File): Promise<{ dataUrl: string; du
         canvas.height = Math.max(1, Math.round((video.videoHeight || 640) * scale));
         const ctx = canvas.getContext('2d');
         if (!ctx) {
-          finish('', video.duration || undefined);
+          finish('', video.duration || undefined, ratio);
           return;
         }
         ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
         const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
-        finish(dataUrl, video.duration ? Math.round(video.duration) : undefined);
+        finish(dataUrl, video.duration ? Math.round(video.duration) : undefined, ratio);
       } catch {
-        finish('', video.duration || undefined);
+        finish('', video.duration || undefined, ratio);
       }
     };
 
     video.onerror = () => {
       window.clearTimeout(timer);
-      finish('', undefined);
+      finish('', undefined, undefined);
     };
   });
 }
@@ -77,7 +102,14 @@ function uploadBlobToCloudinary(
   blob: Blob,
   filename: string,
   onProgress?: (pct: number) => void
-): Promise<{ secure_url: string; resource_type: string; duration?: number; public_id?: string }> {
+): Promise<{
+  secure_url: string;
+  resource_type: string;
+  duration?: number;
+  width?: number;
+  height?: number;
+  public_id?: string;
+}> {
   const cloudName = (import.meta.env.VITE_CLOUDINARY_CLOUD_NAME as string | undefined)?.trim();
   const uploadPreset = (import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET as string | undefined)?.trim();
   if (!cloudName || !uploadPreset) {
@@ -108,6 +140,8 @@ function uploadBlobToCloudinary(
           secure_url?: string;
           resource_type?: string;
           duration?: number;
+          width?: number;
+          height?: number;
           public_id?: string;
           error?: { message?: string };
         };
@@ -117,6 +151,8 @@ function uploadBlobToCloudinary(
             secure_url: data.secure_url,
             resource_type: data.resource_type || 'image',
             duration: data.duration,
+            width: data.width,
+            height: data.height,
             public_id: data.public_id,
           });
         } else {
@@ -144,8 +180,8 @@ function dataUrlToBlob(dataUrl: string): Blob {
 }
 
 /**
- * Compresses images client-side or extracts a video cover thumbnail, then uploads directly
- * to Cloudinary unsigned upload using `VITE_CLOUDINARY_*` environment variables.
+ * Compresses images proportionally (maxDim = 1440, ZERO cropping) or extracts a video cover
+ * thumbnail, then uploads directly to Cloudinary unsigned upload.
  */
 export async function uploadMediaFile(
   file: File,
@@ -167,15 +203,19 @@ export async function uploadMediaFile(
         // Fallback to Cloudinary automatic video JPG frame URL
       }
     }
+    const aspectRatio =
+      res.width && res.height ? +(res.width / res.height).toFixed(4) : undefined;
     return {
       secureUrl: res.secure_url,
       thumbnailUrl: thumbUrl,
       resourceType: 'video',
       durationSec: res.duration ? Math.round(res.duration) : undefined,
+      aspectRatio,
     };
   }
 
-  // Compress image client-side before upload for fast mobile uploads
+  const localRatio = await measureImageAspectRatio(file);
+  // Compress image proportionally (maxDim = 1440, NO cropping!)
   let blobToUpload: Blob = file;
   try {
     const compressedDataUrl = await compressImageFile(file, {
@@ -192,9 +232,12 @@ export async function uploadMediaFile(
     file.name || 'post.jpg',
     opts?.onProgress
   );
+  const aspectRatio =
+    res.width && res.height ? +(res.width / res.height).toFixed(4) : localRatio;
   return {
     secureUrl: res.secure_url,
     thumbnailUrl: res.secure_url,
     resourceType: 'image',
+    aspectRatio,
   };
 }

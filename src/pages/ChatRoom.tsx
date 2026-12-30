@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowLeftRight,
   Ban,
+  Check,
   CheckCheck,
   Copy,
   Library,
@@ -28,6 +29,7 @@ import type { ChatMessage, SharedLibraryCard, UserProfile } from '../types';
 import { Avatar } from '../components/Avatar';
 import { MediaTypeIcon } from '../components/MediaBadge';
 import { SecurityCodeModal } from '../components/modals/SecurityCodeModal';
+import { formatUserPresence } from '../services/presenceService';
 import { hapticLight } from '../utils/haptics';
 
 export const ChatRoom: React.FC = () => {
@@ -186,15 +188,16 @@ export const ChatRoom: React.FC = () => {
             ink={chat.avatarInk}
             photoUrl={chat.photoUrl}
             size="sm"
-            online={chat.online}
+            online={!chat.isGroup && formatUserPresence(peerUser).isOnline}
           />
           <div className="min-w-0 flex-1">
             <h2 className="truncate text-[15px] font-bold text-[#1F2937] dark:text-white">
               {chat.name}
             </h2>
             <p className="truncate text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              {chat.handle}
-              {chat.online ? ' • Active now' : ''}
+              {!chat.isGroup && peerUser
+                ? formatUserPresence(peerUser).label || chat.handle
+                : chat.handle}
             </p>
           </div>
         </button>
@@ -439,7 +442,22 @@ export const ChatRoom: React.FC = () => {
                     <Lock className="h-2.5 w-2.5 text-[#0EA5A4]" />
                   )}
                   <span>{msg.timestamp}</span>
-                  {isMe && !isUnsent && <CheckCheck className="h-3 w-3 text-[#0EA5A4]" />}
+                  {isMe && !isUnsent && (() => {
+                    const deliveredTo = Array.isArray(msg.deliveredTo) ? msg.deliveredTo : [];
+                    const readBy = Array.isArray(msg.readBy) ? msg.readBy : [];
+                    const otherDelivered = deliveredTo.some((id) => id !== myUid);
+                    const otherRead = readBy.some((id) => id !== myUid);
+                    const canShowRead =
+                      settings.privacy.readReceipts !== false &&
+                      (!peerUser || peerUser.settings?.privacy?.readReceipts !== false);
+                    if (otherRead && canShowRead) {
+                      return <CheckCheck className="h-3.5 w-3.5 text-[#0D6E68] dark:text-[#22A699]" />;
+                    }
+                    if (otherDelivered) {
+                      return <CheckCheck className="h-3.5 w-3.5 text-slate-400" />;
+                    }
+                    return <Check className="h-3 w-3 text-slate-400" />;
+                  })()}
                 </div>
               </div>
             );

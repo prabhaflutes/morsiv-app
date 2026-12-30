@@ -95,7 +95,7 @@ export const CallOverlay: React.FC = () => {
               initial={(incomingCall.callerName?.[0] ?? 'M').toUpperCase()}
               bg="#E6F6F6"
               ink="#0EA5A4"
-              photoUrl={incomingCall.callerAvatar}
+              photoUrl={incomingCall.callerAvatar ?? undefined}
               size="lg"
             />
           </div>

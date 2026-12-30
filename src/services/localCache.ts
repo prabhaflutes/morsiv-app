@@ -1,11 +1,26 @@
-import type { ChatThread, FeedPost, LibraryRoom, NavTab, Story, UserProfile } from '../types';
+import type {
+  ChatMessage,
+  ChatThread,
+  FeedPost,
+  LibraryRoom,
+  NavTab,
+  Story,
+  UserProfile,
+} from '../types';
 
 /**
  * Stale-While-Revalidate local cache keyed by `lastSignedInUid`.
+ * Includes durable offline-first decrypted chat message cache (last 200 messages/chat)
+ * backed by both `localStorage` (frame-0 synchronous read) and IndexedDB.
+ *
  * SECURITY RULE: NEVER store E2EE private keys or raw auth credentials here.
  */
 const LAST_UID_KEY = 'morsiv_last_uid_v2';
 const CACHE_PREFIX = 'morsiv_swr_v2_';
+const MSG_CACHE_PREFIX = 'morsiv_msgs_v1_';
+const MSG_IDB_NAME = 'morsiv_offline_cache';
+const MSG_IDB_STORE = 'messages';
+const MAX_CACHED_MESSAGES = 200;
 
 export interface SwrSnapshot {
   userProfile: UserProfile | null;
@@ -75,7 +90,6 @@ export function writeSwrCache(uid: string, partial: Partial<SwrSnapshot>): void 
       savedAt: 0,
     };
 
-    // Strip large inline base64 images from feed cache to avoid hitting localStorage 5MB quota
     const safePosts = (partial.feedPosts ?? existing.feedPosts).slice(0, 40).map((p) => ({
       ...p,
       imageUrl: p.imageUrl?.startsWith('data:') && p.imageUrl.length > 90000 ? '' : p.imageUrl,
@@ -92,7 +106,7 @@ export function writeSwrCache(uid: string, partial: Partial<SwrSnapshot>): void 
 
     const safeChats = (partial.chats ?? existing.chats).slice(0, 50).map((c) => ({
       ...c,
-      messages: [], // Only metadata + decrypted UI previews stored in SWR cache
+      messages: [], // Full per-chat decrypted messages live in dedicated message cache
     }));
 
     const next: SwrSnapshot = {
@@ -115,8 +129,146 @@ export function clearSwrCacheForUid(uid?: string | null): void {
     const target = uid ?? getLastSignedInUid();
     if (target) {
       window.localStorage.removeItem(`${CACHE_PREFIX}${target}`);
+      void clearAllCachedMessages(target);
     }
     window.localStorage.removeItem(LAST_UID_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Offline-First Decrypted Message Cache (last 200 messages per chat)
+// ---------------------------------------------------------------------------
+
+function msgKey(uid: string, chatId: string): string {
+  return `${MSG_CACHE_PREFIX}${uid}_${chatId}`;
+}
+
+function openMsgDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = window.indexedDB.open(MSG_IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const idb = req.result;
+      if (!idb.objectStoreNames.contains(MSG_IDB_STORE)) {
+        idb.createObjectStore(MSG_IDB_STORE, { keyPath: 'key' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error ?? new Error('IndexedDB unavailable'));
+  });
+}
+
+function sanitizeForMsgCache(messages: ChatMessage[]): ChatMessage[] {
+  return messages
+    .filter((m) => !m.unsent && m.e2eeState !== 'undecryptable')
+    .slice(-MAX_CACHED_MESSAGES)
+    .map((m) => ({
+      ...m,
+      // Keep remote URLs (Cloudinary HTTPS), strip giant inline base64 blobs
+      imageUrl: m.imageUrl?.startsWith('data:') && m.imageUrl.length > 90000 ? undefined : m.imageUrl,
+    }));
+}
+
+/** Frame-0 synchronous read of cached decrypted messages from localStorage */
+export function readCachedMessagesSync(uid: string, chatId: string): ChatMessage[] {
+  try {
+    const raw = window.localStorage.getItem(msgKey(uid, chatId));
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? (arr as ChatMessage[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Full IndexedDB read fallback (supports all 200 messages even with rich metadata) */
+export async function readCachedMessagesIdb(uid: string, chatId: string): Promise<ChatMessage[]> {
+  try {
+    const idb = await openMsgDb();
+    return await new Promise((resolve) => {
+      const tx = idb.transaction(MSG_IDB_STORE, 'readonly');
+      const req = tx.objectStore(MSG_IDB_STORE).get(msgKey(uid, chatId));
+      req.onsuccess = () => {
+        const res = req.result as { messages?: ChatMessage[] } | undefined;
+        resolve(Array.isArray(res?.messages) ? res.messages : []);
+      };
+      req.onerror = () => resolve([]);
+    });
+  } catch {
+    return readCachedMessagesSync(uid, chatId);
+  }
+}
+
+/** Persist last 200 decrypted messages per chat to both IndexedDB and localStorage */
+export function writeCachedMessages(uid: string, chatId: string, messages: ChatMessage[]): void {
+  const safe = sanitizeForMsgCache(messages);
+  if (safe.length === 0 && messages.length > 0) {
+    // Do NOT overwrite good cached messages if the incoming batch was only undecryptable placeholders
+    return;
+  }
+  const key = msgKey(uid, chatId);
+  try {
+    // Store recent subset in localStorage for instant frame-0 synchronous read
+    window.localStorage.setItem(key, JSON.stringify(safe.slice(-80)));
+  } catch {
+    // Ignore quota errors (IndexedDB still holds full 200)
+  }
+  void openMsgDb()
+    .then(
+      (idb) =>
+        new Promise<void>((resolve) => {
+          const tx = idb.transaction(MSG_IDB_STORE, 'readwrite');
+          tx.objectStore(MSG_IDB_STORE).put({ key, uid, chatId, messages: safe, updatedAt: Date.now() });
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => resolve();
+        })
+    )
+    .catch(() => {});
+}
+
+export function removeCachedMessage(uid: string, chatId: string, messageId: string): void {
+  const filteredSync = readCachedMessagesSync(uid, chatId).filter((m) => m.id !== messageId);
+  try {
+    window.localStorage.setItem(msgKey(uid, chatId), JSON.stringify(filteredSync));
+  } catch {
+    // Ignore
+  }
+  void readCachedMessagesIdb(uid, chatId).then((all) => {
+    const next = all.filter((m) => m.id !== messageId);
+    writeCachedMessages(uid, chatId, next);
+  });
+}
+
+export async function clearAllCachedMessages(uid: string): Promise<void> {
+  const prefix = `${MSG_CACHE_PREFIX}${uid}_`;
+  try {
+    const toRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(prefix)) toRemove.push(k);
+    }
+    toRemove.forEach((k) => window.localStorage.removeItem(k));
+  } catch {
+    // Ignore
+  }
+  try {
+    const idb = await openMsgDb();
+    await new Promise<void>((resolve) => {
+      const tx = idb.transaction(MSG_IDB_STORE, 'readwrite');
+      const store = tx.objectStore(MSG_IDB_STORE);
+      const req = store.getAllKeys();
+      req.onsuccess = () => {
+        const keys = (req.result ?? []) as string[];
+        keys.forEach((k) => {
+          if (typeof k === 'string' && k.startsWith(prefix)) {
+            store.delete(k);
+          }
+        });
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
   } catch {
     // Ignore
   }

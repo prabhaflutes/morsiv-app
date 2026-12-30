@@ -28,7 +28,11 @@ import { auth, db, isFirebaseConfigured } from '../services/firebase';
 import {
   clearSwrCacheForUid,
   getLastSignedInUid,
+  readCachedMessagesIdb,
+  readCachedMessagesSync,
   readSwrCache,
+  removeCachedMessage,
+  writeCachedMessages,
   writeSwrCache,
 } from '../services/localCache';
 import {
@@ -36,6 +40,7 @@ import {
   encryptChatPayload,
   ensureE2eeIdentity,
   getLocalE2eeIdentity,
+  getLocalE2eeIdentitySync,
   idbDeleteIdentity,
   restoreE2eeFromPinBackup,
 } from '../services/e2eeService';
@@ -537,10 +542,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   useEffect(() => {
-    if (activeChatId) {
-      void clearChatNotification(activeChatId);
+    if (!activeChatId) return;
+    void clearChatNotification(activeChatId);
+    const uid = currentUser?.id ?? initialCache?.userProfile?.id;
+    if (!uid) return;
+    // Frame-0 synchronous cached decrypted messages load (works offline / Airplane Mode!)
+    const syncCached = readCachedMessagesSync(uid, activeChatId);
+    if (syncCached.length > 0) {
+      setDecryptedActiveMessages((prev) => {
+        const existing = prev[activeChatId] ?? [];
+        if (existing.length > 0) return prev;
+        return { ...prev, [activeChatId]: syncCached };
+      });
     }
-  }, [activeChatId]);
+    // Async full IndexedDB fallback (up to 200 cached messages per chat)
+    void readCachedMessagesIdb(uid, activeChatId).then((idbCached) => {
+      if (idbCached.length === 0) return;
+      setDecryptedActiveMessages((prev) => {
+        const existing = prev[activeChatId] ?? [];
+        if (existing.length >= idbCached.length) return prev;
+        return { ...prev, [activeChatId]: idbCached };
+      });
+    });
+  }, [activeChatId, currentUser?.id, initialCache?.userProfile?.id]);
   const [libraryView, setLibraryView] = useState<LibraryViewMode>('room');
   const [libraryScope, setLibraryScope] = useState<LibraryScope>('mine');
   const [focusedShelfId, setFocusedShelfId] = useState<string | null>(null);
@@ -553,8 +577,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [qrScannerOpen, setQrScannerOpen] = useState(false);
   const [storyViewerOpen, setStoryViewerOpen] = useState(false);
 
-  // E2EE State (private key stays strictly in memory + IndexedDB)
-  const [e2eeIdentity, setE2eeIdentity] = useState<E2eeLocalInfo | null>(null);
+  // E2EE State — synchronously hydrated from durable storage at frame 0!
+  const [e2eeIdentity, setE2eeIdentity] = useState<E2eeLocalInfo | null>(() => {
+    const uid = initialCache?.userProfile?.id ?? getLastSignedInUid();
+    return uid ? getLocalE2eeIdentitySync(uid) : null;
+  });
   const [e2eeBackupModalOpen, setE2eeBackupModalOpen] = useState(false);
   const [e2eeBackupMode, setE2eeBackupMode] = useState<'setup' | 'restore'>('setup');
 
@@ -719,12 +746,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           writeSwrCache(fbUser.uid, { userProfile: profile });
           setNeedsOnboarding(false);
 
-          // Ensure E2EE identity keypair in IndexedDB + public key published in Firestore
+          // Ensure E2EE identity keypair across Preferences / localStorage / IndexedDB
           try {
             const { identity, needsRestorePrompt } = await ensureE2eeIdentity(fbUser.uid, {
               existingPublic: data.e2ee,
             });
-            setE2eeIdentity(identity);
+            if (identity) {
+              setE2eeIdentity(identity);
+            }
             if (needsRestorePrompt) {
               setE2eeBackupMode('restore');
               setE2eeBackupModalOpen(true);
@@ -1433,6 +1462,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     if (!activeChatId || !currentUser) return;
     const rawList = rawActiveMessages[activeChatId] ?? [];
+    if (rawList.length === 0) return;
     const chat = rawChats.find((c) => c.id === activeChatId);
     const peerId = chat && !chat.isGroup ? chat.memberIds.find((id) => id !== currentUser.id) : null;
     const peer = peerId ? rawUsers.find((u) => u.id === peerId) : null;
@@ -1440,13 +1470,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     let cancelled = false;
     (async () => {
+      // Restore durable identity (@capacitor/preferences -> localStorage -> IndexedDB) BEFORE decrypting
+      let activeIdentity = e2eeIdentity;
+      if (!activeIdentity) {
+        activeIdentity = await getLocalE2eeIdentity(currentUser.id);
+        if (activeIdentity && !cancelled) {
+          setE2eeIdentity(activeIdentity);
+        }
+      }
+
+      // Build map of already-decrypted cached messages so a transient key-load race NEVER overwrites good plaintext
+      const existingCached = [
+        ...readCachedMessagesSync(currentUser.id, activeChatId),
+        ...(decryptedActiveMessages[activeChatId] ?? []),
+      ];
+      const cachedById = new Map<string, ChatMessage>();
+      existingCached.forEach((m) => {
+        if (m && m.id && !m.unsent && m.e2eeState !== 'undecryptable') {
+          cachedById.set(m.id, m);
+        }
+      });
+
       const visibleRaw = rawList.filter(
         (m) => !m.unsent && !(Array.isArray(m.deletedFor) && m.deletedFor.includes(currentUser.id))
       );
       const decrypted = await Promise.all(
         visibleRaw.map(async (m): Promise<ChatMessage> => {
           if (m.v === 1 && m.ciphertext && m.iv) {
-            if (!e2eeIdentity || !peerE2ee?.publicKeyJwk) {
+            const cachedGood = cachedById.get(m.id);
+            if (!activeIdentity || !peerE2ee?.publicKeyJwk) {
+              if (cachedGood) {
+                return {
+                  ...cachedGood,
+                  deliveredTo: m.deliveredTo ?? cachedGood.deliveredTo,
+                  readBy: m.readBy ?? cachedGood.readBy,
+                };
+              }
               return {
                 ...m,
                 text: 'Encrypted with a previous security key',
@@ -1455,11 +1514,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
             const plain = await decryptChatPayload({
               chatId: activeChatId,
-              myIdentity: e2eeIdentity,
+              myIdentity: activeIdentity,
               peerE2ee,
               encrypted: { ciphertext: m.ciphertext, iv: m.iv },
             });
             if (!plain) {
+              if (cachedGood) {
+                return {
+                  ...cachedGood,
+                  deliveredTo: m.deliveredTo ?? cachedGood.deliveredTo,
+                  readBy: m.readBy ?? cachedGood.readBy,
+                };
+              }
               return {
                 ...m,
                 text: 'Encrypted with a previous security key',
@@ -1483,6 +1549,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
       if (!cancelled) {
         setDecryptedActiveMessages((prev) => ({ ...prev, [activeChatId]: decrypted }));
+        writeCachedMessages(currentUser.id, activeChatId, decrypted);
       }
     })();
 
@@ -3173,6 +3240,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!db || !currentUser) return;
       try {
         await deleteDoc(doc(db, 'chats', chatId, 'messages', messageId));
+        removeCachedMessage(currentUser.id, chatId, messageId);
 
         setRawActiveMessages((prev) => ({
           ...prev,
@@ -3244,6 +3312,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         await updateDoc(doc(db, 'chats', chatId, 'messages', messageId), {
           deletedFor: arrayUnion(currentUser.id),
         });
+        removeCachedMessage(currentUser.id, chatId, messageId);
         showToast('Message removed for you', 'slate');
       } catch (err) {
         showToast(formatFirebaseError(err), 'slate');

@@ -66,7 +66,7 @@ function tuneOpusLowLatencySdp(sdp?: string): string {
   if (!opusMatch) return sdp;
   const pt = opusMatch[1];
   const lowLatencyParams =
-    'minptime=10;ptime=10;maxaveragebitrate=32000;usedtx=1;useinbandfec=1;stereo=0;sprop-stereo=0';
+    'minptime=10;ptime=10;maxaveragebitrate=32000;usedtx=1;useinbandfec=1;stereo=0';
   const fmtpRegex = new RegExp(`a=fmtp:${pt}\\s+([^\\r\\n]+)`, 'i');
   if (fmtpRegex.test(sdp)) {
     return sdp.replace(fmtpRegex, `a=fmtp:${pt} $1;${lowLatencyParams}`);
@@ -104,7 +104,7 @@ export class ActiveCallController {
   private statsTimer: number | null = null;
   private prevPacketsSent = 0;
   private prevPacketsLost = 0;
-  private currentVideoBitrate = 1_500_000;
+  private currentVideoBitrate = 1_800_000;
   private cleaned = false;
   callId: string;
   private onReactionCb?: (emoji: string) => void;
@@ -157,9 +157,9 @@ export class ActiveCallController {
         stream = await navigator.mediaDevices.getUserMedia({
           audio: audioConstraints,
           video: {
-            width: { ideal: 1280, min: 640 },
-            height: { ideal: 720, min: 480 },
-            frameRate: { ideal: 30, max: 30 },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+            frameRate: { ideal: 30 },
             facingMode: 'user',
           },
         });
@@ -195,7 +195,7 @@ export class ActiveCallController {
         // Ignore
       }
       const sender = this.pc.addTrack(t, stream);
-      void this.tuneVideoSender(sender, 1_500_000);
+      void this.tuneVideoSender(sender, 1_800_000);
     });
 
     this.pc.getTransceivers().forEach((tr) => {
@@ -224,12 +224,25 @@ export class ActiveCallController {
     try {
       const params = sender.getParameters();
       if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
-      params.encodings[0].maxBitrate = maxBitrate;
-      params.encodings[0].maxFramerate = 30;
-      params.degradationPreference = 'balanced';
+      const enc = params.encodings[0] as RTCRtpEncodingParameters & { minBitrate?: number };
+      enc.maxBitrate = maxBitrate;
+      enc.minBitrate = 500_000;
+      enc.maxFramerate = 30;
+      // Maintain crisp HD resolution instead of crushing down to blurry 180p on brief dips
+      params.degradationPreference = 'maintain-resolution';
       await sender.setParameters(params);
     } catch {
-      // Ignore
+      // Fallback without minBitrate if engine rejects it
+      try {
+        const params = sender.getParameters();
+        if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
+        params.encodings[0].maxBitrate = maxBitrate;
+        params.encodings[0].maxFramerate = 30;
+        params.degradationPreference = 'maintain-resolution';
+        await sender.setParameters(params);
+      } catch {
+        // Ignore
+      }
     }
   }
 
@@ -243,14 +256,14 @@ export class ActiveCallController {
     this.onReactionCb = opts.onReaction;
 
     this.pc.ontrack = (event) => {
-      // Zero-buffer low-latency remote playout hints (feature-detected)
+      // Force zero-buffer low-latency playout on every incoming track (especially audio!)
       try {
         const recv = event.receiver as RTCRtpReceiver & {
           playoutDelayHint?: number;
           jitterBufferTarget?: number;
         };
-        if ('playoutDelayHint' in recv) recv.playoutDelayHint = 0;
-        if ('jitterBufferTarget' in recv) recv.jitterBufferTarget = 0;
+        recv.playoutDelayHint = 0;
+        recv.jitterBufferTarget = 0;
       } catch {
         // Ignore on older WebViews
       }

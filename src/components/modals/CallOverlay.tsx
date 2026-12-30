@@ -385,7 +385,7 @@ export const CallOverlay: React.FC = () => {
             <button
               type="button"
               onClick={() => setCallMinimized(true)}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-black/30 backdrop-blur-md active:scale-95"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-black/55 active:scale-95"
               aria-label="Minimize call"
             >
               <Minimize2 className="h-4 w-4" />
@@ -394,7 +394,7 @@ export const CallOverlay: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void enterPip()}
-                className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-black/30 backdrop-blur-md active:scale-95"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-black/55 active:scale-95"
                 aria-label="Picture in picture"
               >
                 <PictureInPicture2 className="h-4 w-4" />
@@ -481,7 +481,7 @@ export const CallOverlay: React.FC = () => {
               <h2 className="text-2xl font-extrabold">{callSession.peerName}</h2>
               <p className="mt-1 text-sm text-teal-200">{callSession.peerHandle}</p>
               <p
-                className={`mt-3 rounded-full px-4 py-1.5 text-sm font-bold backdrop-blur-sm ${
+                className={`mt-3 rounded-full px-4 py-1.5 text-sm font-bold ${
                   heldByMe || heldByPeer
                     ? 'bg-amber-500/30 text-amber-200'
                     : isTerminalUnreached

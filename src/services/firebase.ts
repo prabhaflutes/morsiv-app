@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import { initializeApp, type FirebaseApp } from 'firebase/app';
 import { getAuth, type Auth } from 'firebase/auth';
 import {
@@ -5,6 +6,7 @@ import {
   initializeFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
+  persistentSingleTabManager,
   type Firestore,
 } from 'firebase/firestore';
 
@@ -43,12 +45,15 @@ if (isFirebaseConfigured) {
   });
   authInstance = getAuth(app);
   try {
-    // Keep experimentalForceLongPolling for Capacitor Android WebView + ignoreUndefinedProperties + offline cache
+    // Capacitor Android WebView runs as a single tab — singleTabManager avoids lock contention
+    // while web browsers get persistentMultipleTabManager.
     dbInstance = initializeFirestore(app, {
       experimentalForceLongPolling: true,
       ignoreUndefinedProperties: true,
       localCache: persistentLocalCache({
-        tabManager: persistentMultipleTabManager(),
+        tabManager: Capacitor.isNativePlatform()
+          ? persistentSingleTabManager({})
+          : persistentMultipleTabManager(),
       }),
     });
   } catch {

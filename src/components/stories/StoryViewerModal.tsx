@@ -47,8 +47,12 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
   initialAuthorId,
   onClose,
 }) => {
-  const { state, markStoryViewed, deleteStory, replyToStory, openUserProfile } = useApp();
+  const { state, markStoryViewed, deleteStory, replyToStory, openUserProfile, pushBackHandler } = useApp();
   const me = state.currentUser;
+
+  useEffect(() => {
+    return pushBackHandler(onClose);
+  }, [pushBackHandler, onClose]);
 
   const initialGroupIdx = Math.max(
     0,

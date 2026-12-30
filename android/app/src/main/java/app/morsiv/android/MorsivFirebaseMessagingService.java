@@ -6,6 +6,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Person;
 import android.content.Intent;
+import android.media.AudioAttributes;
 import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
@@ -17,11 +18,14 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Native Android FCM data-only messaging service waking Morsiv even when killed:
- * - message: grouped notification on channel `morsiv_messages`
+ * - message: WhatsApp-style NotificationCompat.MessagingStyle stacked cleanly per chatId
  * - incoming_call: pings /api/call-ack immediately + posts CallStyle / fullScreenIntent notification
  * - call_cancel: cancels ringing notification and stops CallForegroundService
  */
@@ -30,6 +34,16 @@ public class MorsivFirebaseMessagingService extends FirebaseMessagingService {
     private static final String CH_CALLS = "morsiv_calls";
     private static final String CH_SOCIAL = "morsiv_social";
     private static final int CALL_NOTIF_ID = 9910;
+    private static final int MAX_STACKED_MESSAGES = 6;
+
+    private static final ConcurrentHashMap<String, List<NotificationCompat.MessagingStyle.Message>> CHAT_STACK =
+            new ConcurrentHashMap<>();
+
+    public static void clearChatStack(String chatId) {
+        if (chatId != null) {
+            CHAT_STACK.remove(chatId);
+        }
+    }
 
     @Override
     public void onMessageReceived(@NonNull RemoteMessage remoteMessage) {
@@ -58,33 +72,59 @@ public class MorsivFirebaseMessagingService extends FirebaseMessagingService {
     }
 
     private void showMessageNotification(Map<String, String> data) {
-        String title = data.get("title") != null ? data.get("title") : "New message";
-        String body = data.get("body") != null ? data.get("body") : "Open Morsiv to read";
-        String chatId = data.get("chatId");
+        String senderName = data.get("title") != null ? data.get("title") : "New message";
+        String body = data.get("body") != null ? data.get("body") : "New message";
+        String chatId = data.get("chatId") != null ? data.get("chatId") : senderName;
 
         Intent intent = new Intent(this, MainActivity.class);
         intent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        if (chatId != null) intent.putExtra("chatId", chatId);
+        intent.putExtra("chatId", chatId);
+        int notifId = chatId.hashCode();
         PendingIntent pi = PendingIntent.getActivity(
                 this,
-                chatId != null ? chatId.hashCode() : 101,
+                notifId,
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
+        androidx.core.app.Person mePerson = new androidx.core.app.Person.Builder().setName("You").build();
+        androidx.core.app.Person senderPerson = new androidx.core.app.Person.Builder().setName(senderName).build();
+
+        List<NotificationCompat.MessagingStyle.Message> history = CHAT_STACK.computeIfAbsent(
+                chatId,
+                k -> new ArrayList<>()
+        );
+        synchronized (history) {
+            history.add(new NotificationCompat.MessagingStyle.Message(body, System.currentTimeMillis(), senderPerson));
+            while (history.size() > MAX_STACKED_MESSAGES) {
+                history.remove(0);
+            }
+        }
+
+        NotificationCompat.MessagingStyle style = new NotificationCompat.MessagingStyle(mePerson)
+                .setConversationTitle(senderName);
+        synchronized (history) {
+            for (NotificationCompat.MessagingStyle.Message msg : history) {
+                style.addMessage(msg);
+            }
+        }
+
         Notification notif = new NotificationCompat.Builder(this, CH_MESSAGES)
                 .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle(title)
+                .setContentTitle(senderName)
                 .setContentText(body)
-                .setGroup("morsiv_messages_group")
+                .setStyle(style)
+                .setGroup("morsiv_chat_" + chatId)
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setAutoCancel(true)
+                .setOnlyAlertOnce(false)
                 .setContentIntent(pi)
                 .build();
 
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (nm != null) {
-            nm.notify((chatId != null ? chatId.hashCode() : (int) System.currentTimeMillis()), notif);
+            nm.notify(notifId, notif);
         }
     }
 
@@ -190,11 +230,12 @@ public class MorsivFirebaseMessagingService extends FirebaseMessagingService {
     private void showSocialNotification(Map<String, String> data) {
         String title = data.get("title") != null ? data.get("title") : "Morsiv";
         String body = data.get("body") != null ? data.get("body") : "";
+        String notifKey = title + ":" + data.getOrDefault("userId", "");
         Intent intent = new Intent(this, MainActivity.class);
         intent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent pi = PendingIntent.getActivity(
                 this,
-                301,
+                notifKey.hashCode(),
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
@@ -210,7 +251,7 @@ public class MorsivFirebaseMessagingService extends FirebaseMessagingService {
 
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (nm != null) {
-            nm.notify((int) (System.currentTimeMillis() & 0xfffffff), notif);
+            nm.notify(notifKey.hashCode(), notif);
         }
     }
 
@@ -245,7 +286,14 @@ public class MorsivFirebaseMessagingService extends FirebaseMessagingService {
             }
             if (nm.getNotificationChannel(CH_CALLS) == null) {
                 NotificationChannel ch = new NotificationChannel(CH_CALLS, "Incoming Calls", NotificationManager.IMPORTANCE_HIGH);
+                Uri ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
+                AudioAttributes aa = new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build();
+                ch.setSound(ringUri, aa);
                 ch.enableVibration(true);
+                ch.setVibrationPattern(new long[]{0, 600, 400, 600});
                 nm.createNotificationChannel(ch);
             }
             if (nm.getNotificationChannel(CH_SOCIAL) == null) {

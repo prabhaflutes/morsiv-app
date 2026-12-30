@@ -33,12 +33,11 @@ const VIS_ICON: Record<Visibility, React.FC<{ className?: string }>> = {
   private: Lock,
 };
 
-export const ProfilePage: React.FC = () => {
+export const ProfilePage: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const {
     state,
     settings,
     setOverlayView,
-    setActiveTab,
     triggerRefresh,
     showToast,
   } = useApp();
@@ -71,17 +70,27 @@ export const ProfilePage: React.FC = () => {
   };
 
   return (
-    <div className="safe-top safe-bottom fixed inset-0 z-40 mx-auto flex max-w-md flex-col bg-[#FBF8F3] dark:bg-slate-950">
+    <div
+      className={
+        embedded
+          ? 'flex h-full flex-col bg-[#FBF8F3] pb-24 dark:bg-slate-950'
+          : 'safe-top safe-bottom fixed inset-0 z-40 mx-auto flex max-w-md flex-col bg-[#FBF8F3] dark:bg-slate-950'
+      }
+    >
       {/* Header */}
       <header className="flex items-center justify-between border-b border-slate-200/70 bg-white px-3 py-3 dark:border-slate-800 dark:bg-slate-900">
-        <button
-          type="button"
-          onClick={() => setOverlayView('none')}
-          className="flex h-9 w-9 items-center justify-center rounded-full text-[#1F2937] hover:bg-[#F4F5F7] dark:text-white dark:hover:bg-slate-800"
-          aria-label="Back"
-        >
-          <ArrowLeft className="h-5 w-5" />
-        </button>
+        {embedded ? (
+          <div className="w-9" />
+        ) : (
+          <button
+            type="button"
+            onClick={() => setOverlayView('none')}
+            className="flex h-9 w-9 items-center justify-center rounded-full text-[#1F2937] hover:bg-[#F4F5F7] dark:text-white dark:hover:bg-slate-800"
+            aria-label="Back"
+          >
+            <ArrowLeft className="h-5 w-5" />
+          </button>
+        )}
         <h1 className="text-[16px] font-extrabold text-[#1F2937] dark:text-white">My Profile</h1>
         <button
           id="btn-open-settings"
@@ -310,17 +319,7 @@ export const ProfilePage: React.FC = () => {
           {tab === 'rooms' &&
             (state.libraryRooms.length === 0 ? (
               <div className="px-6 py-10 text-center">
-                <p className="text-xs text-slate-400">No 3D Library rooms yet.</p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOverlayView('none');
-                    setActiveTab('library');
-                  }}
-                  className="mt-3 rounded-full bg-[#0EA5A4] px-4 py-2 text-xs font-bold text-white"
-                >
-                  Open Library Studio
-                </button>
+                <p className="text-xs text-slate-400">Rooms are paused in this focused Chats release.</p>
               </div>
             ) : (
               <div className="space-y-2 p-4">
@@ -328,10 +327,7 @@ export const ProfilePage: React.FC = () => {
                   <button
                     key={rm.id}
                     type="button"
-                    onClick={() => {
-                      setOverlayView('none');
-                      setActiveTab('library');
-                    }}
+                    onClick={() => showToast('Rooms are paused in this focused release', 'slate')}
                     className="flex w-full items-center justify-between rounded-2xl border border-slate-100 bg-[#F4F5F7]/70 p-3.5 text-left dark:border-slate-800 dark:bg-slate-900"
                   >
                     <div>

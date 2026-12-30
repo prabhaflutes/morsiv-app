@@ -1,6 +1,12 @@
 import { doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
 import { db } from './firebase';
-import type { E2eeBackupVaultDoc, EncryptedPayload, UserE2eePublic } from '../types';
+import type {
+  ChatFileAttachment,
+  ChatVoiceNote,
+  E2eeBackupVaultDoc,
+  EncryptedPayload,
+  UserE2eePublic,
+} from '../types';
 
 /**
  * Morsiv End-to-End Encryption Service (Web Crypto API)
@@ -28,6 +34,9 @@ interface StoredIdentityRecord {
 export interface DecryptedChatContent {
   text: string;
   imageUrl?: string;
+  videoUrl?: string;
+  fileAttachment?: ChatFileAttachment;
+  voiceNote?: ChatVoiceNote;
   replyTo?: { id: string; senderName: string; text: string };
   sentAt: number;
 }

@@ -1,6 +1,7 @@
 package app.morsiv.android;
 
 import android.Manifest;
+import android.app.NotificationManager;
 import android.app.PictureInPictureParams;
 import android.content.Context;
 import android.content.Intent;
@@ -9,9 +10,14 @@ import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
+import android.media.Ringtone;
+import android.media.RingtoneManager;
+import android.media.ToneGenerator;
 import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
 import android.provider.Settings;
 import android.util.Rational;
 import android.view.WindowManager;
@@ -34,6 +40,8 @@ public class CallAudioPlugin extends Plugin {
     private AudioManager audioManager;
     private PowerManager.WakeLock proximityLock;
     private AudioFocusRequest focusRequest;
+    private ToneGenerator ringbackTone;
+    private Ringtone incomingRingtone;
     private int savedAudioMode = AudioManager.MODE_NORMAL;
     private boolean savedSpeaker = false;
     private boolean activeCallMode = false;
@@ -43,6 +51,96 @@ public class CallAudioPlugin extends Plugin {
             audioManager = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
         }
         return audioManager;
+    }
+
+    @PluginMethod
+    public void startRingback(PluginCall call) {
+        try {
+            stopRingbackInternal();
+            ringbackTone = new ToneGenerator(AudioManager.STREAM_VOICE_CALL, 80);
+            ringbackTone.startTone(ToneGenerator.TONE_SUP_RINGTONE);
+        } catch (Exception ignored) {
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void stopRingback(PluginCall call) {
+        stopRingbackInternal();
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void startRingtone(PluginCall call) {
+        try {
+            stopRingtoneInternal();
+            Uri uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
+            incomingRingtone = RingtoneManager.getRingtone(getContext(), uri);
+            if (incomingRingtone != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    incomingRingtone.setLooping(true);
+                }
+                incomingRingtone.play();
+            }
+            Vibrator vib = (Vibrator) getContext().getSystemService(Context.VIBRATOR_SERVICE);
+            if (vib != null && vib.hasVibrator()) {
+                long[] pattern = new long[]{0, 600, 400, 600};
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    vib.vibrate(VibrationEffect.createWaveform(pattern, 0));
+                } else {
+                    vib.vibrate(pattern, 0);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void stopRingtone(PluginCall call) {
+        stopRingtoneInternal();
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void clearChatNotification(PluginCall call) {
+        String chatId = call.getString("chatId", "");
+        if (chatId != null && !chatId.isEmpty()) {
+            try {
+                MorsivFirebaseMessagingService.clearChatStack(chatId);
+                NotificationManager nm = (NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) {
+                    nm.cancel(chatId.hashCode());
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        call.resolve();
+    }
+
+    private void stopRingbackInternal() {
+        try {
+            if (ringbackTone != null) {
+                ringbackTone.stopTone();
+                ringbackTone.release();
+                ringbackTone = null;
+            }
+        } catch (Exception ignored) {
+            ringbackTone = null;
+        }
+    }
+
+    private void stopRingtoneInternal() {
+        try {
+            if (incomingRingtone != null) {
+                incomingRingtone.stop();
+                incomingRingtone = null;
+            }
+            Vibrator vib = (Vibrator) getContext().getSystemService(Context.VIBRATOR_SERVICE);
+            if (vib != null) vib.cancel();
+        } catch (Exception ignored) {
+            incomingRingtone = null;
+        }
     }
 
     @PluginMethod
@@ -72,6 +170,8 @@ public class CallAudioPlugin extends Plugin {
 
     @PluginMethod
     public void stopCallAudio(PluginCall call) {
+        stopRingbackInternal();
+        stopRingtoneInternal();
         AudioManager am = getAudioManager();
         if (am != null) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

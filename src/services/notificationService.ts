@@ -1,16 +1,21 @@
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
+import { clearNativeChatNotification } from './callAudioService';
+import { isPushServerConfigured } from './pushService';
 
 const CHANNEL_MESSAGES = 'morsiv_messages';
 const CHANNEL_CALLS = 'morsiv_calls';
 const CHANNEL_SOCIAL = 'morsiv_social';
 
 let initialized = false;
-let notifIdCounter = 1000;
 
-function nextId(): number {
-  notifIdCounter = (notifIdCounter + 1) % 2_000_000;
-  return notifIdCounter;
+/** Deterministic positive 32-bit int hash so repeated messages stack into ONE notification per chatId */
+function hashId(key: string): number {
+  let h = 0;
+  for (let i = 0; i < key.length; i++) {
+    h = ((h << 5) - h + key.charCodeAt(i)) | 0;
+  }
+  return Math.max(1, Math.abs(h) % 2_000_000_000);
 }
 
 /** Plays a subtle soft pop chime in foreground */
@@ -88,23 +93,48 @@ export async function initLocalNotifications(
   }
 }
 
+/**
+ * Clears any displayed notification banner (both local and FCM MessagingStyle stack)
+ * when the user opens a specific ChatRoom.
+ */
+export async function clearChatNotification(chatId: string): Promise<void> {
+  if (!chatId || !Capacitor.isNativePlatform()) return;
+  void clearNativeChatNotification(chatId);
+  try {
+    await LocalNotifications.cancel({ notifications: [{ id: hashId(`msg:${chatId}`) }] });
+  } catch {
+    // Ignore
+  }
+}
+
 export async function notifyNewMessage(opts: {
   senderName: string;
   body: string;
   chatId: string;
   soundEnabled?: boolean;
 }): Promise<void> {
-  if (opts.soundEnabled !== false) playSubtleNotificationTone();
+  const isBg = document.visibilityState === 'hidden';
+  // Anti-spam rule: when native Android has FCM push server configured and app is backgrounded,
+  // suppress duplicate local notification so ONLY FCM delivers it.
+  if (Capacitor.isNativePlatform() && isBg && isPushServerConfigured()) {
+    return;
+  }
+  if (!isBg && opts.soundEnabled !== false) {
+    playSubtleNotificationTone();
+    // When app is already foregrounded, subtle in-app pop is cleaner than spamming OS banner
+    return;
+  }
   if (!Capacitor.isNativePlatform()) return;
   try {
     await LocalNotifications.schedule({
       notifications: [
         {
-          id: nextId(),
+          id: hashId(`msg:${opts.chatId}`),
           title: opts.senderName,
           body: opts.body,
           channelId: CHANNEL_MESSAGES,
-          schedule: { at: new Date(Date.now() + 120) },
+          autoCancel: true,
+          schedule: { at: new Date(Date.now() + 80) },
           extra: { kind: 'message', chatId: opts.chatId },
         },
       ],
@@ -119,15 +149,20 @@ export async function notifyIncomingCall(opts: {
   type: 'audio' | 'video';
   callId: string;
 }): Promise<void> {
+  const isBg = document.visibilityState === 'hidden';
+  if (Capacitor.isNativePlatform() && isBg && isPushServerConfigured()) {
+    return;
+  }
   if (!Capacitor.isNativePlatform()) return;
   try {
     await LocalNotifications.schedule({
       notifications: [
         {
-          id: nextId(),
+          id: hashId(`call:${opts.callId}`),
           title: `Incoming ${opts.type === 'video' ? 'video' : 'voice'} call`,
-          body: `Incoming ${opts.type === 'video' ? 'video' : 'voice'} call from ${opts.callerName}`,
+          body: `${opts.callerName} is calling…`,
           channelId: CHANNEL_CALLS,
+          autoCancel: true,
           schedule: { at: new Date(Date.now() + 50) },
           extra: { kind: 'call', callId: opts.callId },
         },
@@ -143,16 +178,21 @@ export async function notifySocial(opts: {
   body: string;
   userId?: string;
 }): Promise<void> {
+  const isBg = document.visibilityState === 'hidden';
+  if (Capacitor.isNativePlatform() && isBg && isPushServerConfigured()) {
+    return;
+  }
   if (!Capacitor.isNativePlatform()) return;
   try {
     await LocalNotifications.schedule({
       notifications: [
         {
-          id: nextId(),
+          id: hashId(`social:${opts.title}:${opts.userId ?? ''}`),
           title: opts.title,
           body: opts.body,
           channelId: CHANNEL_SOCIAL,
-          schedule: { at: new Date(Date.now() + 120) },
+          autoCancel: true,
+          schedule: { at: new Date(Date.now() + 100) },
           extra: { kind: 'social', userId: opts.userId },
         },
       ],

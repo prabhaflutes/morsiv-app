@@ -13,7 +13,6 @@ import {
   arrayUnion,
   collection,
   deleteDoc,
-  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -56,6 +55,10 @@ import {
   setCallAudioRoute,
   setKeepScreenOn,
   enterAndroidPipMode,
+  startNativeRingback,
+  stopNativeRingback,
+  startNativeRingtone,
+  stopNativeRingtone,
   type AudioRoutesState,
 } from '../services/callAudioService';
 import {
@@ -63,8 +66,9 @@ import {
   unregisterPushToken,
   sendPushNotification,
 } from '../services/pushService';
-import { formatUserPresence, startPresenceManager } from '../services/presenceService';
+import { startPresenceManager } from '../services/presenceService';
 import {
+  clearChatNotification,
   initLocalNotifications,
   notifyIncomingCall,
   notifyNewMessage,
@@ -88,8 +92,10 @@ import {
   type CallSession,
   type CallStats,
   type CallType,
+  type ChatFileAttachment,
   type ChatMessage,
   type ChatThread,
+  type ChatVoiceNote,
   type CoScrollState,
   type DeepLinkTarget,
   type EncryptedPayload,
@@ -359,17 +365,30 @@ interface AppContextValue {
   sendQuickOverlayMessage: (text: string) => Promise<void>;
 
   // Chats & Friends
+  pushBackHandler: (fn: () => void) => () => void;
+  consumeTopBackHandler: () => boolean;
   sendMessage: (
     chatId: string,
     text: string,
     imageUrl?: string,
-    replyTo?: { id: string; senderName: string; text: string }
+    replyTo?: { id: string; senderName: string; text: string },
+    extra?: {
+      videoUrl?: string;
+      fileAttachment?: ChatFileAttachment;
+      voiceNote?: ChatVoiceNote;
+    }
   ) => Promise<boolean>;
   unsendMessage: (chatId: string, messageId: string) => Promise<void>;
   deleteMessageForMe: (chatId: string, messageId: string) => Promise<void>;
   deleteChatForMe: (chatId: string) => Promise<void>;
   deleteChatCompletely: (chatId: string) => Promise<void>;
-  sendVoiceNote: (chatId: string, durationSec: number) => Promise<void>;
+  sendVoiceNote: (
+    chatId: string,
+    durationSec: number,
+    url?: string,
+    waveform?: number[],
+    mimeType?: string
+  ) => Promise<boolean>;
   shareCardToChat: (chatId: string, card: SharedLibraryCard) => Promise<void>;
   openOrCreateDirectChat: (userId: string) => Promise<void>;
   createGroupChat: (name: string, memberIds: string[]) => Promise<void>;
@@ -491,10 +510,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [decryptedActiveMessages, setDecryptedActiveMessages] = useState<Record<string, ChatMessage[]>>({});
   const [coScrollDoc, setCoScrollDoc] = useState<CoScrollState>(DEFAULT_COSCROLL);
 
-  const [activeTab, setActiveTabState] = useState<NavTab>(initialCache?.lastActiveTab ?? 'chats');
+  const rawCachedTab = initialCache?.lastActiveTab;
+  const safeInitialTab: NavTab =
+    rawCachedTab === 'search' || rawCachedTab === 'profile' ? rawCachedTab : 'chats';
+  const [activeTab, setActiveTabState] = useState<NavTab>(safeInitialTab);
   const [overlayView, setOverlayView] = useState<AppViewOverlay>('none');
   const [viewedUserId, setViewedUserId] = useState<string | null>(null);
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
+  const backStackRef = useRef<Array<() => void>>([]);
+
+  const pushBackHandler = useCallback((fn: () => void) => {
+    backStackRef.current.push(fn);
+    return () => {
+      const idx = backStackRef.current.lastIndexOf(fn);
+      if (idx !== -1) backStackRef.current.splice(idx, 1);
+    };
+  }, []);
+
+  const consumeTopBackHandler = useCallback(() => {
+    const top = backStackRef.current.pop();
+    if (top) {
+      top();
+      return true;
+    }
+    return false;
+  }, []);
+
+  useEffect(() => {
+    if (activeChatId) {
+      void clearChatNotification(activeChatId);
+    }
+  }, [activeChatId]);
   const [libraryView, setLibraryView] = useState<LibraryViewMode>('room');
   const [libraryScope, setLibraryScope] = useState<LibraryScope>('mine');
   const [focusedShelfId, setFocusedShelfId] = useState<string | null>(null);
@@ -1241,10 +1287,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [currentUser?.id]);
 
-  // Play / stop gentle ringtone + vibration + system notification for incoming calls
+  // Play / stop real native system ringtone + gentle Web Audio fallback + vibration for incoming calls
   useEffect(() => {
     if (incomingCall && !callSession) {
       stopRingtoneRef.current?.();
+      void startNativeRingtone();
       stopRingtoneRef.current = startWebAudioRingtone();
       try {
         navigator.vibrate?.([400, 200, 400]);
@@ -1260,52 +1307,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
       }
     } else {
+      void stopNativeRingtone();
       stopRingtoneRef.current?.();
       stopRingtoneRef.current = null;
     }
     return () => {
+      void stopNativeRingtone();
       stopRingtoneRef.current?.();
       stopRingtoneRef.current = null;
     };
   }, [incomingCall, callSession]);
 
-  // Play single-pulse tone on 'calling' and dual-tone ringback once acknowledged 'ringing'
+  // Play native ToneGenerator ringback + Web Audio ringback during 'calling' & 'ringing'
   useEffect(() => {
-    if (callSession && callSession.direction === 'outgoing' && !callSession.error) {
+    if (
+      callSession &&
+      callSession.direction === 'outgoing' &&
+      !callSession.error &&
+      (callSession.status === 'calling' || callSession.status === 'ringing')
+    ) {
       stopRingbackRef.current?.();
-      if (callSession.status === 'ringing') {
-        stopRingbackRef.current = startWebAudioRingback();
-      } else if (callSession.status === 'calling') {
-        // Single gentle outgoing pulse
-        let ctx: AudioContext | null = null;
-        try {
-          const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-          ctx = new AudioCtx();
-          const osc = ctx.createOscillator();
-          const gain = ctx.createGain();
-          osc.type = 'sine';
-          osc.frequency.setValueAtTime(425, ctx.currentTime);
-          gain.gain.setValueAtTime(0.001, ctx.currentTime);
-          gain.gain.exponentialRampToValueAtTime(0.035, ctx.currentTime + 0.03);
-          gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.32);
-          osc.connect(gain);
-          gain.connect(ctx.destination);
-          osc.start();
-          osc.stop(ctx.currentTime + 0.35);
-        } catch {
-          // Ignore
-        }
-        stopRingbackRef.current = () => {
-          if (ctx) void ctx.close().catch(() => {});
-        };
-      } else {
-        stopRingbackRef.current = null;
-      }
+      void startNativeRingback();
+      stopRingbackRef.current = startWebAudioRingback();
     } else {
+      void stopNativeRingback();
       stopRingbackRef.current?.();
       stopRingbackRef.current = null;
     }
     return () => {
+      void stopNativeRingback();
       stopRingbackRef.current?.();
       stopRingbackRef.current = null;
     };
@@ -1411,19 +1441,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let cancelled = false;
     (async () => {
       const visibleRaw = rawList.filter(
-        (m) => !(Array.isArray(m.deletedFor) && m.deletedFor.includes(currentUser.id))
+        (m) => !m.unsent && !(Array.isArray(m.deletedFor) && m.deletedFor.includes(currentUser.id))
       );
       const decrypted = await Promise.all(
         visibleRaw.map(async (m): Promise<ChatMessage> => {
-          if (m.unsent) {
-            return {
-              ...m,
-              text: 'Message unsent',
-              imageUrl: undefined,
-              unsent: true,
-              e2eeState: 'legacy',
-            };
-          }
           if (m.v === 1 && m.ciphertext && m.iv) {
             if (!e2eeIdentity || !peerE2ee?.publicKeyJwk) {
               return {
@@ -1449,6 +1470,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               ...m,
               text: plain.text,
               imageUrl: plain.imageUrl,
+              videoUrl: plain.videoUrl,
+              fileAttachment: plain.fileAttachment,
+              voiceNote: plain.voiceNote,
               replyTo: plain.replyTo,
               e2eeState: 'encrypted',
             };
@@ -1488,7 +1512,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             peerE2ee: peer.e2ee,
             encrypted: c.lastMessageEncrypted,
           });
-          nextMap[c.id] = dec ? (dec.imageUrl && !dec.text ? '📷 Encrypted photo' : dec.text) : 'Encrypted with a previous security key';
+          if (!dec) {
+            nextMap[c.id] = 'Encrypted with a previous security key';
+          } else if (dec.text) {
+            nextMap[c.id] = dec.text;
+          } else if (dec.voiceNote) {
+            nextMap[c.id] = `🎤 Voice note (0:${String(dec.voiceNote.durationSec).padStart(2, '0')})`;
+          } else if (dec.fileAttachment) {
+            nextMap[c.id] = `📎 ${dec.fileAttachment.name}`;
+          } else if (dec.videoUrl) {
+            nextMap[c.id] = '🎥 Video';
+          } else if (dec.imageUrl) {
+            nextMap[c.id] = '📷 Photo';
+          } else {
+            nextMap[c.id] = '';
+          }
         })
       );
       if (!cancelled) setDecryptedPreviews(nextMap);
@@ -1737,35 +1775,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setCallMinimized(false);
       setLastCallReaction(null);
 
-      // Immediate offline check: if callee is offline AND has no push token enabled, show Offline state right away
-      const presence = formatUserPresence(peer);
-      if (!presence.isOnline && peer.hasPushEnabled !== true) {
-        setCallSession({
-          callId,
-          chatId,
-          direction: 'outgoing',
-          type,
-          status: 'offline',
-          peerId: peer.id,
-          peerName: peer.name,
-          peerHandle: `@${peer.username}`,
-          peerAvatar: peer.photoUrl,
-          peerInitial: peer.initial,
-          peerAvatarBg: peer.avatarBg,
-          peerAvatarInk: peer.avatarInk,
-          muted: false,
-          cameraOff: type === 'audio',
-          frontCamera: true,
-          mirrorFront: true,
-          speakerOn: type === 'video',
-          holdBy: null,
-          startedAt: Date.now(),
-          error: null,
-        });
-        return;
+      // Unlock Web Audio synchronously inside user tap gesture so ringback is always audible
+      try {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          const tmp = new AudioCtx();
+          void tmp.resume().finally(() => void tmp.close().catch(() => {}));
+        }
+      } catch {
+        // Ignore on unsupported WebViews
       }
 
-      // Open CallOverlay IMMEDIATELY in 'calling' state
+      // Open CallOverlay IMMEDIATELY in 'calling' state (NEVER block early on missing hasPushEnabled!)
       setCallSession({
         callId,
         chatId,
@@ -1803,11 +1826,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
 
       try {
-        const audioState = await startCallAudio(type);
-        setAudioRoutes(audioState);
-        setCallSession((prev) =>
-          prev ? { ...prev, speakerOn: audioState.active === 'speaker' } : null
-        );
+        try {
+          const audioState = await startCallAudio(type);
+          setAudioRoutes(audioState);
+          setCallSession((prev) =>
+            prev ? { ...prev, speakerOn: audioState.active === 'speaker' } : null
+          );
+        } catch (audioErr) {
+          console.warn('[Morsiv Call] startCallAudio error (continuing):', audioErr);
+        }
 
         const iceServers = await buildIceServers();
         const ctrl = new ActiveCallController(callId, iceServers);
@@ -2018,11 +2045,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
 
     try {
-      const audioState = await startCallAudio(callDoc.type);
-      setAudioRoutes(audioState);
-      setCallSession((prev) =>
-        prev ? { ...prev, speakerOn: audioState.active === 'speaker' } : null
-      );
+      try {
+        const audioState = await startCallAudio(callDoc.type);
+        setAudioRoutes(audioState);
+        setCallSession((prev) =>
+          prev ? { ...prev, speakerOn: audioState.active === 'speaker' } : null
+        );
+      } catch (audioErr) {
+        console.warn('[Morsiv Call] acceptCall startCallAudio error (continuing):', audioErr);
+      }
 
       const iceServers = await buildIceServers();
       const ctrl = new ActiveCallController(callDoc.callId, iceServers);
@@ -2101,12 +2132,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!incomingCall) return;
     const id = incomingCall.callId;
     setIncomingCall(null);
+    void stopNativeRingtone();
     stopRingtoneRef.current?.();
     await declineIncomingCall(id);
   }, [incomingCall]);
 
   const endCall = useCallback(async () => {
     const cur = callSessionRef.current;
+    void stopNativeRingback();
+    void stopNativeRingtone();
     stopRingbackRef.current?.();
     stopRingbackRef.current = null;
     stopHoldChimeRef.current?.();
@@ -2969,17 +3003,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [currentUser, setActiveTab, showToast]
   );
 
-  // End-to-End Encrypted Send Message (NEVER writes plaintext text or imageUrl for 1-on-1 E2EE)
+  // End-to-End Encrypted Send Message (NEVER writes plaintext text or attachments for 1-on-1 E2EE)
   const sendMessage = useCallback(
     async (
       chatId: string,
       text: string,
       imageUrl?: string,
-      replyTo?: { id: string; senderName: string; text: string }
+      replyTo?: { id: string; senderName: string; text: string },
+      extra?: {
+        videoUrl?: string;
+        fileAttachment?: ChatFileAttachment;
+        voiceNote?: ChatVoiceNote;
+      }
     ): Promise<boolean> => {
       if (!db || !currentUser) return false;
       const clean = text.trim();
-      if (!clean && !imageUrl) return false;
+      const videoUrl = extra?.videoUrl;
+      const fileAttachment = extra?.fileAttachment;
+      const voiceNote = extra?.voiceNote;
+      if (!clean && !imageUrl && !videoUrl && !fileAttachment && !voiceNote) return false;
       const now = Date.now();
       const chat = rawChats.find((c) => c.id === chatId);
       const isDirect = chat ? !chat.isGroup : true;
@@ -2998,6 +3040,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         senderName: currentUser.name,
         text: clean,
         ...(imageUrl ? { imageUrl } : {}),
+        ...(videoUrl ? { videoUrl } : {}),
+        ...(fileAttachment ? { fileAttachment } : {}),
+        ...(voiceNote ? { voiceNote } : {}),
         ...(replyTo ? { replyTo } : {}),
         timestamp: nowTimeLabel(),
         createdAtMs: now,
@@ -3008,6 +3053,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ...prev,
         [chatId]: [...(prev[chatId] ?? []), optMsg],
       }));
+
+      const fallbackPreview =
+        clean ||
+        (voiceNote
+          ? `🎤 Voice note (0:${String(voiceNote.durationSec).padStart(2, '0')})`
+          : fileAttachment
+            ? `📎 ${fileAttachment.name}`
+            : videoUrl
+              ? '🎥 Video'
+              : imageUrl
+                ? '📷 Photo'
+                : 'New message');
 
       try {
         if (isDirect) {
@@ -3031,6 +3088,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             payload: {
               text: clean,
               ...(imageUrl ? { imageUrl } : {}),
+              ...(videoUrl ? { videoUrl } : {}),
+              ...(fileAttachment ? { fileAttachment } : {}),
+              ...(voiceNote ? { voiceNote } : {}),
               ...(replyTo ? { replyTo } : {}),
               sentAt: now,
             },
@@ -3062,6 +3122,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             senderName: currentUser.name,
             text: clean,
             ...(imageUrl ? { imageUrl } : {}),
+            ...(videoUrl ? { videoUrl } : {}),
+            ...(fileAttachment ? { fileAttachment } : {}),
+            ...(voiceNote ? { voiceNote } : {}),
             ...(replyTo ? { replyTo } : {}),
             timestamp: nowTimeLabel(),
             createdAtMs: now,
@@ -3072,7 +3135,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           await updateDoc(doc(db, 'chats', chatId), {
             lastMessageStatus: 'sent',
             lastMessageSenderId: currentUser.id,
-            previewText: clean,
+            previewText: fallbackPreview,
             previewType: 'text',
             isRead: false,
             updatedAtMs: now,
@@ -3086,7 +3149,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             targetUid,
             type: 'message',
             title: currentUser.name,
-            body: 'New message',
+            body: isDirect ? 'New encrypted message' : fallbackPreview,
             data: { chatId, senderId: currentUser.id },
           });
         });
@@ -3103,24 +3166,67 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [currentUser, rawChats, rawUsers, e2eeIdentity, showToast]
   );
 
+  // Unsend for everyone: COMPLETELY DELETE message doc (no "Message unsent" stub!)
+  // and roll parent chat preview back to the previous remaining message (or empty string)
   const unsendMessage = useCallback(
     async (chatId: string, messageId: string) => {
       if (!db || !currentUser) return;
       try {
-        await updateDoc(doc(db, 'chats', chatId, 'messages', messageId), {
-          unsent: true,
-          ciphertext: deleteField(),
-          iv: deleteField(),
-          text: deleteField(),
-          imageUrl: deleteField(),
-        });
-        const list = rawActiveMessages[chatId] ?? [];
-        const latest = list[list.length - 1];
-        if (latest && latest.id === messageId) {
+        await deleteDoc(doc(db, 'chats', chatId, 'messages', messageId));
+
+        setRawActiveMessages((prev) => ({
+          ...prev,
+          [chatId]: (prev[chatId] ?? []).filter((m) => m.id !== messageId),
+        }));
+        setDecryptedActiveMessages((prev) => ({
+          ...prev,
+          [chatId]: (prev[chatId] ?? []).filter((m) => m.id !== messageId),
+        }));
+
+        const remaining = (rawActiveMessages[chatId] ?? [])
+          .filter((m) => m.id !== messageId && !m.unsent)
+          .sort((a, b) => (a.createdAtMs ?? 0) - (b.createdAtMs ?? 0));
+
+        const prevLatest = remaining[remaining.length - 1];
+        if (!prevLatest) {
           await updateDoc(doc(db, 'chats', chatId), {
             lastMessageEncrypted: null,
-            previewText: 'Message unsent',
+            lastMessageSenderId: '',
+            lastMessageStatus: 'sent',
+            previewText: '',
             updatedAtMs: Date.now(),
+          });
+        } else {
+          const prevEncrypted =
+            prevLatest.v === 1 && prevLatest.ciphertext && prevLatest.iv
+              ? {
+                  v: 1 as const,
+                  ciphertext: prevLatest.ciphertext,
+                  iv: prevLatest.iv,
+                  senderId: prevLatest.senderId,
+                  senderKeyFp: prevLatest.senderKeyFp ?? '',
+                  recipientKeyFp: prevLatest.recipientKeyFp ?? '',
+                  createdAt: prevLatest.createdAtMs ?? Date.now(),
+                }
+              : null;
+          const prevText = prevLatest.text
+            ? prevLatest.text
+            : prevLatest.voiceNote
+              ? `🎤 Voice note (0:${String(prevLatest.voiceNote.durationSec).padStart(2, '0')})`
+              : prevLatest.fileAttachment
+                ? `📎 ${prevLatest.fileAttachment.name}`
+                : prevLatest.videoUrl
+                  ? '🎥 Video'
+                  : prevLatest.imageUrl
+                    ? '📷 Photo'
+                    : prevEncrypted
+                      ? 'Encrypted message'
+                      : '';
+          await updateDoc(doc(db, 'chats', chatId), {
+            lastMessageEncrypted: prevEncrypted,
+            lastMessageSenderId: prevLatest.senderId,
+            previewText: prevText,
+            updatedAtMs: prevLatest.createdAtMs ?? Date.now(),
           });
         }
         showToast('Message unsent', 'slate');
@@ -3181,31 +3287,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const sendVoiceNote = useCallback(
-    async (chatId: string, durationSec: number) => {
-      if (!db || !currentUser) return;
-      const now = Date.now();
+    async (
+      chatId: string,
+      durationSec: number,
+      url?: string,
+      waveform?: number[],
+      mimeType?: string
+    ): Promise<boolean> => {
       const dur = Math.max(1, durationSec);
-      const waveform = Array.from({ length: 16 }, () => 22 + Math.floor(Math.random() * 68));
-      try {
-        await addDoc(collection(db, 'chats', chatId, 'messages'), {
-          senderId: currentUser.id,
-          senderName: currentUser.name,
-          voiceNote: { durationSec: dur, waveform },
-          timestamp: nowTimeLabel(),
-          createdAtMs: now,
-          status: 'read',
-        });
-        await updateDoc(doc(db, 'chats', chatId), {
-          previewText: `Voice note • 0:${String(dur).padStart(2, '0')}`,
-          previewType: 'text',
-          isRead: true,
-          updatedAtMs: now,
-        });
-      } catch (err) {
-        showToast(formatFirebaseError(err), 'slate');
-      }
+      const bars =
+        waveform && waveform.length > 0
+          ? waveform
+          : Array.from({ length: 18 }, () => 22 + Math.floor(Math.random() * 68));
+      return sendMessage(chatId, '', undefined, undefined, {
+        voiceNote: {
+          durationSec: dur,
+          waveform: bars,
+          ...(url ? { url } : {}),
+          ...(mimeType ? { mimeType } : {}),
+        },
+      });
     },
-    [currentUser, showToast]
+    [sendMessage]
   );
 
   const shareCardToChat = useCallback(
@@ -3986,6 +4089,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         toggleCoScrollVoice,
         setCoScrollIndex,
         sendQuickOverlayMessage,
+        pushBackHandler,
+        consumeTopBackHandler,
         sendMessage,
         unsendMessage,
         deleteMessageForMe,

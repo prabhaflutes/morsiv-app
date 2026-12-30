@@ -42,7 +42,7 @@ interface CreateStoryModalProps {
 }
 
 export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({ open, onClose }) => {
-  const { state, createStory, showToast } = useApp();
+  const { state, createStory, pushBackHandler, showToast } = useApp();
   const isPrivateAccount = Boolean(
     state.currentUser?.isPrivateProfile ?? state.currentUser?.settings?.privacy?.isPrivateProfile
   );
@@ -147,6 +147,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({ open, onClos
       setAspectMode('original');
       setAllowedUids([]);
       setProgress(0);
+      return pushBackHandler(onClose);
     } else {
       stopCamera();
       if (previewUrl.startsWith('blob:')) URL.revokeObjectURL(previewUrl);
@@ -157,7 +158,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({ open, onClos
       setEditingOverlay(false);
       setStoryText('');
     }
-  }, [open, isPrivateAccount, stopCamera]);
+  }, [open, isPrivateAccount, stopCamera, pushBackHandler, onClose]);
 
   if (!open) return null;
 

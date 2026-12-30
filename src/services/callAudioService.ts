@@ -15,6 +15,11 @@ interface CallAudioPluginInterface {
   setKeepScreenOn(opts: { on: boolean }): Promise<void>;
   enterPipMode(): Promise<{ entered: boolean }>;
   openCallSettings(opts: { kind: 'app' | 'fullscreen' | 'battery' }): Promise<void>;
+  startRingback(): Promise<void>;
+  stopRingback(): Promise<void>;
+  startRingtone(): Promise<void>;
+  stopRingtone(): Promise<void>;
+  clearChatNotification(opts: { chatId: string }): Promise<void>;
 }
 
 const NativeCallAudio = registerPlugin<CallAudioPluginInterface>('CallAudio');
@@ -78,6 +83,51 @@ export async function openAndroidCallSettings(kind: 'app' | 'fullscreen' | 'batt
   if (!Capacitor.isNativePlatform()) return;
   try {
     await NativeCallAudio.openCallSettings({ kind });
+  } catch {
+    // Ignore
+  }
+}
+
+export async function startNativeRingback(): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    await NativeCallAudio.startRingback();
+  } catch {
+    // Ignore
+  }
+}
+
+export async function stopNativeRingback(): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    await NativeCallAudio.stopRingback();
+  } catch {
+    // Ignore
+  }
+}
+
+export async function startNativeRingtone(): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    await NativeCallAudio.startRingtone();
+  } catch {
+    // Ignore
+  }
+}
+
+export async function stopNativeRingtone(): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    await NativeCallAudio.stopRingtone();
+  } catch {
+    // Ignore
+  }
+}
+
+export async function clearNativeChatNotification(chatId: string): Promise<void> {
+  if (!Capacitor.isNativePlatform() || !chatId) return;
+  try {
+    await NativeCallAudio.clearChatNotification({ chatId });
   } catch {
     // Ignore
   }

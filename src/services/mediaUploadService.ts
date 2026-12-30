@@ -101,7 +101,8 @@ export function extractVideoThumbnail(
 function uploadBlobToCloudinary(
   blob: Blob,
   filename: string,
-  onProgress?: (pct: number) => void
+  onProgress?: (pct: number) => void,
+  resourceEndpoint: 'auto' | 'video' | 'raw' = 'auto'
 ): Promise<{
   secure_url: string;
   resource_type: string;
@@ -109,6 +110,7 @@ function uploadBlobToCloudinary(
   width?: number;
   height?: number;
   public_id?: string;
+  bytes?: number;
 }> {
   const cloudName = (import.meta.env.VITE_CLOUDINARY_CLOUD_NAME as string | undefined)?.trim();
   const uploadPreset = (import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET as string | undefined)?.trim();
@@ -126,7 +128,10 @@ function uploadBlobToCloudinary(
     formData.append('upload_preset', uploadPreset);
 
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/auto/upload`);
+    xhr.open(
+      'POST',
+      `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/${resourceEndpoint}/upload`
+    );
 
     xhr.upload.onprogress = (ev) => {
       if (ev.lengthComputable && onProgress) {
@@ -143,17 +148,19 @@ function uploadBlobToCloudinary(
           width?: number;
           height?: number;
           public_id?: string;
+          bytes?: number;
           error?: { message?: string };
         };
         if (xhr.status >= 200 && xhr.status < 300 && data.secure_url) {
           onProgress?.(100);
           resolve({
             secure_url: data.secure_url,
-            resource_type: data.resource_type || 'image',
+            resource_type: data.resource_type || resourceEndpoint,
             duration: data.duration,
             width: data.width,
             height: data.height,
             public_id: data.public_id,
+            bytes: data.bytes,
           });
         } else {
           reject(new Error(data.error?.message || `Upload failed (${xhr.status}).`));
@@ -241,3 +248,58 @@ export async function uploadMediaFile(
     aspectRatio,
   };
 }
+
+/**
+ * Uploads any document (PDF, ZIP, DOC, TXT, etc.) via Cloudinary `/raw/upload`
+ * (with fallback to `/auto/upload`).
+ */
+export async function uploadDocumentFile(
+  file: File,
+  onProgress?: (pct: number) => void
+): Promise<{ url: string; name: string; size: number; mimeType: string }> {
+  const filename = file.name || `file_${Date.now()}`;
+  let res;
+  try {
+    res = await uploadBlobToCloudinary(file, filename, onProgress, 'raw');
+  } catch {
+    res = await uploadBlobToCloudinary(file, filename, onProgress, 'auto');
+  }
+  return {
+    url: res.secure_url,
+    name: filename,
+    size: res.bytes ?? file.size,
+    mimeType: file.type || 'application/octet-stream',
+  };
+}
+
+/**
+ * Uploads recorded voice notes to Cloudinary `/video/upload` (required for HTTP Range
+ * streaming on Android WebViews) and transforms delivery URL to universal `.mp3` (`f_mp3`).
+ */
+export async function uploadVoiceNoteFile(
+  blob: Blob,
+  mimeType: string,
+  onProgress?: (pct: number) => void
+): Promise<{ url: string; durationSec?: number; mimeType: string }> {
+  const ext = mimeType.includes('mp4') ? 'm4a' : mimeType.includes('ogg') ? 'ogg' : 'webm';
+  const filename = `voice_${Date.now()}.${ext}`;
+  const res = await uploadBlobToCloudinary(blob, filename, onProgress, 'video');
+
+  // Transform Cloudinary video/audio delivery URL to universal MP3 so BOTH sender and receiver play reliably
+  let playableUrl = res.secure_url;
+  if (playableUrl.includes('/video/upload/')) {
+    playableUrl = playableUrl
+      .replace('/video/upload/', '/video/upload/f_mp3/')
+      .replace(/\.[a-z0-9]+(\?.*)?$/i, '.mp3$1');
+    if (!/\.mp3(\?.*)?$/i.test(playableUrl)) {
+      playableUrl = `${playableUrl}.mp3`;
+    }
+  }
+
+  return {
+    url: playableUrl,
+    durationSec: res.duration ? Math.max(1, Math.round(res.duration)) : undefined,
+    mimeType: 'audio/mpeg',
+  };
+}
+

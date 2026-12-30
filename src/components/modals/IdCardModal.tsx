@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Check, Copy, LogOut, QrCode, ScanLine, Settings, Sparkles, X } from 'lucide-react';
 import { APP_NAME, APP_TAGLINE, buildShareLink } from '../../config/brand';
 import { useApp } from '../../context/AppContext';
@@ -11,9 +11,14 @@ interface IdCardModalProps {
 }
 
 export const IdCardModal: React.FC<IdCardModalProps> = ({ open, onClose }) => {
-  const { state, showToast, signOut, setOverlayView, setQrScannerOpen } = useApp();
+  const { state, showToast, signOut, setOverlayView, setQrScannerOpen, pushBackHandler } = useApp();
   const [copied, setCopied] = useState(false);
   const user = state.currentUser;
+
+  useEffect(() => {
+    if (!open) return;
+    return pushBackHandler(onClose);
+  }, [open, pushBackHandler, onClose]);
 
   if (!open || !user) return null;
 

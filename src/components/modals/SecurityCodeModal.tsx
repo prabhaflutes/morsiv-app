@@ -11,9 +11,14 @@ interface SecurityCodeModalProps {
 }
 
 export const SecurityCodeModal: React.FC<SecurityCodeModalProps> = ({ open, onClose, peer }) => {
-  const { e2eeIdentity, showToast } = useApp();
+  const { e2eeIdentity, pushBackHandler, showToast } = useApp();
   const [code, setCode] = useState<string>('');
   const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    return pushBackHandler(onClose);
+  }, [open, pushBackHandler, onClose]);
 
   useEffect(() => {
     if (!open || !peer?.e2ee?.publicKeyJwk || !e2eeIdentity?.publicKeyJwk) {

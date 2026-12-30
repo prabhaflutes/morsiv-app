@@ -3,7 +3,7 @@ export type Visibility = 'public' | 'friends' | 'specific' | 'private';
 export type SyncDuration = '24 Hours' | '7 Days' | 'Always' | 'Live Co-Scroll';
 export type SyncPermission = 'View Only' | 'Co-Edit';
 export type OpenLibraryMode = 'approval_required' | 'open_for_all';
-export type NavTab = 'chats' | 'feed' | 'library' | 'search';
+export type NavTab = 'chats' | 'feed' | 'library' | 'search' | 'profile';
 export type LibraryViewMode = 'simple' | 'room';
 export type LibraryScope = 'mine' | 'synced' | 'open';
 export type ChatFolder = 'All' | 'Friends' | 'Groups' | 'Calls' | 'Requests';
@@ -333,12 +333,28 @@ export interface SharedLibraryCard {
   ownerLabel: string;
 }
 
+export interface ChatFileAttachment {
+  url: string;
+  name: string;
+  size: number;
+  mimeType: string;
+}
+
+export interface ChatVoiceNote {
+  durationSec: number;
+  waveform: number[];
+  url?: string;
+  mimeType?: string;
+}
+
 export interface ChatMessage {
   id: string;
   senderId: string;
   senderName: string;
   text?: string;
   imageUrl?: string;
+  videoUrl?: string;
+  fileAttachment?: ChatFileAttachment;
   replyTo?: { id: string; senderName: string; text: string };
   timestamp: string;
   createdAtMs?: number;
@@ -353,10 +369,7 @@ export interface ChatMessage {
   iv?: string;
   senderKeyFp?: string;
   recipientKeyFp?: string;
-  voiceNote?: {
-    durationSec: number;
-    waveform: number[];
-  };
+  voiceNote?: ChatVoiceNote;
   sharedCard?: SharedLibraryCard;
   isSystem?: boolean;
 }

@@ -22,6 +22,7 @@ import { APP_NAME } from '../config/brand';
 import { useApp } from '../context/AppContext';
 import { auth } from '../services/firebase';
 import { openAndroidCallSettings } from '../services/callAudioService';
+import { getPushDiagnostics } from '../services/pushService';
 import type {
   CoScrollInvitePermission,
   LibraryViewMode,
@@ -615,6 +616,36 @@ export const SettingsPage: React.FC = () => {
                   App Info
                 </button>
               </div>
+              {(() => {
+                const diag = getPushDiagnostics();
+                return (
+                  <div className="mt-3 flex flex-wrap gap-2 text-[10.5px] font-bold">
+                    <span
+                      className={`rounded-full px-2.5 py-1 ${
+                        diag.hasToken
+                          ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                          : 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                      }`}
+                    >
+                      Push Token: {diag.hasToken ? 'Active' : 'Missing'}
+                    </span>
+                    <span
+                      className={`rounded-full px-2.5 py-1 ${
+                        diag.serverConfigured
+                          ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                          : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                      }`}
+                    >
+                      Push Server: {diag.serverConfigured ? 'Connected' : 'Not Configured'}
+                    </span>
+                    {diag.lastError && (
+                      <p className="w-full text-[10px] font-medium text-rose-500">
+                        {diag.lastError}
+                      </p>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           </div>
         </section>

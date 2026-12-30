@@ -18,7 +18,7 @@ service cloud.firestore {
 
     function isPublicProfile(uid) {
       return exists(/databases/$(database)/documents/users/$(uid))
-        && get(/databases/$(database)/documents/users/$(uid)).data.isPrivateProfile != true;
+        && get(/databases/$(database)/documents/users/$(uid)).data.get('isPrivateProfile', false) != true;
     }
 
     // Public user profiles (NO email, phoneNumber, or E2EE private keys allowed)

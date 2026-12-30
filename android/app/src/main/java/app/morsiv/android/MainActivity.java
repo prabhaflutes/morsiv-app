@@ -1,7 +1,9 @@
 package app.morsiv.android;
 
 import android.Manifest;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.webkit.PermissionRequest;
 import android.webkit.WebView;
@@ -13,12 +15,18 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class MainActivity extends BridgeActivity {
+    private static final int INITIAL_PERM_REQ = 4200;
     private static final int MEDIA_PERMISSION_REQ = 4201;
+    private static final String PREFS_NAME = "morsiv_prefs";
+    private static final String KEY_INITIAL_PERMS_ASKED = "initial_perms_asked";
     private PermissionRequest pendingWebPermissionRequest = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        // Prompt once on first app launch for Notifications (API 33+), Microphone, and Camera
+        requestInitialPermissionsIfNeeded();
 
         // Allow WebView getUserMedia for WebRTC voice/video calls & QR scanner
         // once Android runtime CAMERA / RECORD_AUDIO permissions are granted.
@@ -56,6 +64,35 @@ public class MainActivity extends BridgeActivity {
                     });
                 }
             });
+        }
+    }
+
+    private void requestInitialPermissionsIfNeeded() {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        if (prefs.getBoolean(KEY_INITIAL_PERMS_ASKED, false)) {
+            return;
+        }
+        List<String> toAsk = new ArrayList<>();
+        if (Build.VERSION.SDK_INT >= 33
+                && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            toAsk.add(Manifest.permission.POST_NOTIFICATIONS);
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            toAsk.add(Manifest.permission.RECORD_AUDIO);
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+                != PackageManager.PERMISSION_GRANTED) {
+            toAsk.add(Manifest.permission.CAMERA);
+        }
+        prefs.edit().putBoolean(KEY_INITIAL_PERMS_ASKED, true).apply();
+        if (!toAsk.isEmpty()) {
+            ActivityCompat.requestPermissions(
+                    this,
+                    toAsk.toArray(new String[0]),
+                    INITIAL_PERM_REQ
+            );
         }
     }
 

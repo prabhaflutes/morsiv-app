@@ -173,6 +173,24 @@ service cloud.firestore {
       allow delete: if signedIn() && resource.data.authorId == request.auth.uid;
     }
 
+    // 24-Hour Stories (owner create/delete; visibility-checked unexpired reads; viewers can only update viewedBy)
+    match /stories/{storyId} {
+      allow read: if signedIn()
+        && resource.data.expiresAt > request.time.toMillis()
+        && (
+          resource.data.authorId == request.auth.uid ||
+          resource.data.visibility == 'public' ||
+          (resource.data.visibility == 'friends' && isAcceptedFriend(request.auth.uid, resource.data.authorId)) ||
+          (resource.data.visibility == 'specific' && request.auth.uid in resource.data.allowedUids)
+        );
+      allow create: if signedIn() && request.resource.data.authorId == request.auth.uid;
+      allow update: if signedIn()
+        && resource.data.authorId == request.resource.data.authorId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewedBy'])
+        && request.auth.uid in request.resource.data.viewedBy;
+      allow delete: if signedIn() && resource.data.authorId == request.auth.uid;
+    }
+
     // Live Co-Scroll Rooms
     match /coscrollRooms/{roomId} {
       allow read, create, update: if signedIn();

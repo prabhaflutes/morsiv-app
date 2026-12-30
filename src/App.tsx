@@ -44,6 +44,8 @@ const AppShell: React.FC = () => {
     setActiveChatId,
     qrScannerOpen,
     setQrScannerOpen,
+    storyViewerOpen,
+    setStoryViewerOpen,
     e2eeBackupModalOpen,
     closeE2eeBackupModal,
     incomingCall,
@@ -73,6 +75,10 @@ const AppShell: React.FC = () => {
     if (!Capacitor.isNativePlatform()) return;
     let handle: { remove: () => Promise<void> } | null = null;
     void CapApp.addListener('backButton', ({ canGoBack }) => {
+      if (storyViewerOpen) {
+        setStoryViewerOpen(false);
+        return;
+      }
       if (qrScannerOpen) {
         setQrScannerOpen(false);
         return;
@@ -125,6 +131,8 @@ const AppShell: React.FC = () => {
       void handle?.remove();
     };
   }, [
+    storyViewerOpen,
+    setStoryViewerOpen,
     qrScannerOpen,
     setQrScannerOpen,
     callSession,

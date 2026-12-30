@@ -1,4 +1,4 @@
-import type { ChatThread, FeedPost, LibraryRoom, NavTab, UserProfile } from '../types';
+import type { ChatThread, FeedPost, LibraryRoom, NavTab, Story, UserProfile } from '../types';
 
 /**
  * Stale-While-Revalidate local cache keyed by `lastSignedInUid`.
@@ -11,6 +11,7 @@ export interface SwrSnapshot {
   userProfile: UserProfile | null;
   lastActiveTab: NavTab;
   feedPosts: FeedPost[];
+  stories: Story[];
   chats: ChatThread[];
   friends: UserProfile[];
   libraryRooms: LibraryRoom[];
@@ -43,10 +44,14 @@ export function readSwrCache(uid: string): SwrSnapshot | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as SwrSnapshot;
     if (!parsed || typeof parsed !== 'object') return null;
+    const now = Date.now();
     return {
       userProfile: parsed.userProfile ?? null,
       lastActiveTab: parsed.lastActiveTab ?? 'chats',
       feedPosts: Array.isArray(parsed.feedPosts) ? parsed.feedPosts : [],
+      stories: Array.isArray(parsed.stories)
+        ? parsed.stories.filter((s) => s && s.expiresAt > now)
+        : [],
       chats: Array.isArray(parsed.chats) ? parsed.chats : [],
       friends: Array.isArray(parsed.friends) ? parsed.friends : [],
       libraryRooms: Array.isArray(parsed.libraryRooms) ? parsed.libraryRooms : [],
@@ -63,6 +68,7 @@ export function writeSwrCache(uid: string, partial: Partial<SwrSnapshot>): void 
       userProfile: null,
       lastActiveTab: 'chats' as NavTab,
       feedPosts: [],
+      stories: [],
       chats: [],
       friends: [],
       libraryRooms: [],
@@ -75,6 +81,15 @@ export function writeSwrCache(uid: string, partial: Partial<SwrSnapshot>): void 
       imageUrl: p.imageUrl?.startsWith('data:') && p.imageUrl.length > 90000 ? '' : p.imageUrl,
     }));
 
+    const now = Date.now();
+    const safeStories = (partial.stories ?? existing.stories)
+      .filter((s) => s.expiresAt > now)
+      .slice(0, 40)
+      .map((s) => ({
+        ...s,
+        mediaUrl: s.mediaUrl?.startsWith('data:') && s.mediaUrl.length > 90000 ? '' : s.mediaUrl,
+      }));
+
     const safeChats = (partial.chats ?? existing.chats).slice(0, 50).map((c) => ({
       ...c,
       messages: [], // Only metadata + decrypted UI previews stored in SWR cache
@@ -84,8 +99,9 @@ export function writeSwrCache(uid: string, partial: Partial<SwrSnapshot>): void 
       ...existing,
       ...partial,
       feedPosts: safePosts,
+      stories: safeStories,
       chats: safeChats,
-      savedAt: Date.now(),
+      savedAt: now,
     };
     setLastSignedInUid(uid);
     window.localStorage.setItem(`${CACHE_PREFIX}${uid}`, JSON.stringify(next));

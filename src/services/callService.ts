@@ -357,3 +357,43 @@ export function startWebAudioRingtone(): () => void {
     if (ctx) void ctx.close().catch(() => {});
   };
 }
+
+/** Gentle subtle ringback pulse played for caller while waiting for callee */
+export function startWebAudioRingback(): () => void {
+  let stopped = false;
+  let timer: number | null = null;
+  let ctx: AudioContext | null = null;
+
+  const playPulse = () => {
+    if (stopped) return;
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!ctx) ctx = new AudioCtx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(440, ctx.currentTime);
+      gain.gain.setValueAtTime(0.001, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.055, ctx.currentTime + 0.04);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.85);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.9);
+    } catch {
+      // Ignore autoplay blocks
+    }
+  };
+
+  playPulse();
+  timer = window.setInterval(playPulse, 3000);
+
+  return () => {
+    stopped = true;
+    if (timer) window.clearInterval(timer);
+    if (ctx) void ctx.close().catch(() => {});
+  };
+}
+

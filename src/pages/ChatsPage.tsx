@@ -18,6 +18,7 @@ import { useApp } from '../context/AppContext';
 import type { ChatFolder, ChatThread, UserProfile } from '../types';
 import { Avatar } from '../components/Avatar';
 import { PullToRefresh } from '../components/PullToRefresh';
+import { StoriesBar } from '../components/stories/StoriesBar';
 import { IdCardModal } from '../components/modals/IdCardModal';
 
 const FOLDERS: ChatFolder[] = ['All', 'Friends', 'Groups', 'Calls', 'Requests'];
@@ -182,16 +183,19 @@ export const ChatsPage: React.FC = () => {
         </div>
       </header>
 
+      {/* Instagram-style 24h Stories tray directly above Search chats */}
+      <StoriesBar />
+
       {/* Search bar + QR ID card trigger */}
       <div className="px-4">
-        <div className="flex items-center gap-2.5 rounded-full bg-[#F4F5F7] px-4 py-3">
+        <div className="flex items-center gap-2.5 rounded-full bg-[#F4F5F7] px-4 py-3 dark:bg-slate-900">
           <Search className="h-[18px] w-[18px] shrink-0 text-slate-400" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search by Name, @username, or #ID"
-            className="w-full bg-transparent text-[14px] text-[#1F2937] placeholder:text-slate-400 outline-none"
+            placeholder="Search chats, @username, or #ID"
+            className="w-full bg-transparent text-[14px] text-[#1F2937] placeholder:text-slate-400 outline-none dark:text-white"
           />
           <button
             id="btn-open-id-card"

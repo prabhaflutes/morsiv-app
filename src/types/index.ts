@@ -449,6 +449,27 @@ export interface DeepLinkTarget {
   ownerUid?: string;
 }
 
+export interface Story {
+  id: string;
+  authorId: string;
+  authorName: string;
+  authorUsername: string;
+  authorInitial: string;
+  authorAvatarBg: string;
+  authorAvatarInk: string;
+  authorAvatar?: string;
+  type: 'image' | 'video' | 'text';
+  mediaUrl?: string;
+  text?: string;
+  bgStyle?: string;
+  caption?: string;
+  visibility: Visibility;
+  allowedUids?: string[];
+  viewedBy: string[];
+  createdAt: number;
+  expiresAt: number;
+}
+
 export interface AppState {
   currentUser: UserProfile | null;
   users: UserProfile[];
@@ -458,6 +479,7 @@ export interface AppState {
   syncGroups: SyncGroup[];
   openLibraries: OpenLibrary[];
   feedPosts: FeedPost[];
+  stories: Story[];
   chats: ChatThread[];
   coScroll: CoScrollState;
 }

@@ -43,6 +43,7 @@ import {
 import {
   ActiveCallController,
   declineIncomingCall,
+  startWebAudioRingback,
   startWebAudioRingtone,
 } from '../services/callService';
 import {
@@ -80,6 +81,7 @@ import {
   type SharedLibraryCard,
   type Shelf,
   type ShelfWall,
+  type Story,
   type SyncDuration,
   type SyncGroup,
   type SyncPermission,
@@ -219,6 +221,20 @@ interface AppContextValue {
   clearSharedPreview: () => void;
   qrScannerOpen: boolean;
   setQrScannerOpen: (open: boolean) => void;
+  storyViewerOpen: boolean;
+  setStoryViewerOpen: (open: boolean) => void;
+  createStory: (opts: {
+    type: 'image' | 'video' | 'text';
+    mediaUrl?: string;
+    text?: string;
+    bgStyle?: string;
+    caption?: string;
+    visibility: Visibility;
+    allowedUids?: string[];
+  }) => Promise<void>;
+  deleteStory: (storyId: string) => Promise<void>;
+  markStoryViewed: (storyId: string) => Promise<void>;
+  replyToStory: (story: Story, text: string) => Promise<void>;
 
   // E2EE
   e2eeIdentity: E2eeLocalInfo | null;
@@ -420,6 +436,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [friendPosts, setFriendPosts] = useState<FeedPost[]>([]);
   const [specificPosts, setSpecificPosts] = useState<FeedPost[]>([]);
   const [myPosts, setMyPosts] = useState<FeedPost[]>([]);
+  const [publicStories, setPublicStories] = useState<Story[]>(initialCache?.stories ?? []);
+  const [friendStories, setFriendStories] = useState<Story[]>([]);
+  const [specificStories, setSpecificStories] = useState<Story[]>([]);
+  const [myStories, setMyStories] = useState<Story[]>([]);
   const [rawChats, setRawChats] = useState<ChatThread[]>(initialCache?.chats ?? []);
   const [decryptedPreviews, setDecryptedPreviews] = useState<Record<string, string>>({});
   const [rawActiveMessages, setRawActiveMessages] = useState<Record<string, ChatMessage[]>>({});
@@ -440,6 +460,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     room?: LibraryRoom;
   } | null>(null);
   const [qrScannerOpen, setQrScannerOpen] = useState(false);
+  const [storyViewerOpen, setStoryViewerOpen] = useState(false);
 
   // E2EE State (private key stays strictly in memory + IndexedDB)
   const [e2eeIdentity, setE2eeIdentity] = useState<E2eeLocalInfo | null>(null);
@@ -453,6 +474,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const callCtrlRef = useRef<ActiveCallController | null>(null);
   const stopRingtoneRef = useRef<(() => void) | null>(null);
+  const stopRingbackRef = useRef<(() => void) | null>(null);
 
   const [toast, setToast] = useState<ToastNotice | null>(null);
   const pendingDeepLinkRef = useRef<DeepLinkTarget | null>(parseDeepLinkFromUrl());
@@ -874,6 +896,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       )
     );
 
+    // 7b. Active 24h Stories (simple single-field queries, filtered for expiresAt > now client-side)
+    const mapStory = (d: { id: string; data: () => Record<string, unknown> }): Story => {
+      const data = d.data() as Omit<Story, 'id'>;
+      return {
+        ...data,
+        id: d.id,
+        viewedBy: Array.isArray(data.viewedBy) ? data.viewedBy : [],
+        allowedUids: Array.isArray(data.allowedUids) ? data.allowedUids : [],
+      };
+    };
+    const isUnexpired = (s: Story) => (s.expiresAt ?? 0) > Date.now();
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'stories'), where('visibility', '==', 'public')),
+        (snap) => setPublicStories(snap.docs.map(mapStory).filter(isUnexpired)),
+        () => {}
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'stories'), where('visibility', '==', 'friends')),
+        (snap) => setFriendStories(snap.docs.map(mapStory).filter(isUnexpired)),
+        () => {}
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'stories'), where('allowedUids', 'array-contains', uid)),
+        (snap) => setSpecificStories(snap.docs.map(mapStory).filter(isUnexpired)),
+        () => {}
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'stories'), where('authorId', '==', uid)),
+        (snap) => setMyStories(snap.docs.map(mapStory).filter(isUnexpired)),
+        () => {}
+      )
+    );
+
     // 8. Chats involving me
     unsubs.push(
       onSnapshot(
@@ -957,11 +1019,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [currentUser?.id]);
 
-  // Play / stop gentle ringtone for incoming calls
+  // Play / stop gentle ringtone + vibration for incoming calls, ringback for outgoing
   useEffect(() => {
     if (incomingCall && !callSession) {
       stopRingtoneRef.current?.();
       stopRingtoneRef.current = startWebAudioRingtone();
+      try {
+        navigator.vibrate?.([400, 200, 400]);
+      } catch {
+        // Ignore on unsupported devices
+      }
     } else {
       stopRingtoneRef.current?.();
       stopRingtoneRef.current = null;
@@ -971,6 +1038,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       stopRingtoneRef.current = null;
     };
   }, [incomingCall, callSession]);
+
+  useEffect(() => {
+    if (callSession && callSession.direction === 'outgoing' && callSession.status === 'ringing' && !callSession.error) {
+      stopRingbackRef.current?.();
+      stopRingbackRef.current = startWebAudioRingback();
+    } else {
+      stopRingbackRef.current?.();
+      stopRingbackRef.current = null;
+    }
+    return () => {
+      stopRingbackRef.current?.();
+      stopRingbackRef.current = null;
+    };
+  }, [callSession?.callId, callSession?.direction, callSession?.status, callSession?.error]);
 
   // Real-time messages listener for active open chat
   useEffect(() => {
@@ -1236,6 +1317,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [currentUser?.id, chats]);
 
+  const stories: Story[] = useMemo(() => {
+    const uid = currentUser?.id;
+    const now = Date.now();
+    const map = new Map<string, Story>();
+    [...publicStories, ...friendStories, ...specificStories, ...myStories].forEach((s) => {
+      if ((s.expiresAt ?? 0) <= now) return;
+      if (blockedIds.has(s.authorId)) return;
+      if (s.authorId === uid) {
+        map.set(s.id, s);
+        return;
+      }
+      if (s.visibility === 'public') map.set(s.id, s);
+      else if (s.visibility === 'friends' && approvedFriendIds.has(s.authorId)) map.set(s.id, s);
+      else if (s.visibility === 'specific' && uid && (s.allowedUids ?? []).includes(uid)) {
+        map.set(s.id, s);
+      }
+    });
+    return Array.from(map.values()).sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+  }, [publicStories, friendStories, specificStories, myStories, blockedIds, approvedFriendIds, currentUser?.id]);
+
+  useEffect(() => {
+    if (currentUser?.id) {
+      writeSwrCache(currentUser.id, { stories });
+    }
+  }, [currentUser?.id, stories]);
+
   const state: AppState = useMemo(
     () => ({
       currentUser,
@@ -1246,10 +1353,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       syncGroups,
       openLibraries,
       feedPosts,
+      stories,
       chats,
       coScroll: coScrollDoc,
     }),
-    [currentUser, users, friendRequests, myShelves, libraryRooms, syncGroups, openLibraries, feedPosts, chats, coScrollDoc]
+    [currentUser, users, friendRequests, myShelves, libraryRooms, syncGroups, openLibraries, feedPosts, stories, chats, coScrollDoc]
   );
 
   // E2EE Modal Controls
@@ -1282,37 +1390,45 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // WebRTC Calling Controls (getUserMedia called directly inside user tap handler!)
   const startCall = useCallback(
     async (peer: UserProfile, type: CallType, chatIdOverride?: string) => {
-      if (!currentUser || !db) return;
+      if (!currentUser || !db) {
+        showToast('Please sign in first to place a call.', 'gold');
+        return;
+      }
       const chatId = chatIdOverride ?? deterministicPairId(currentUser.id, peer.id);
       const callId = `call_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
+      void hapticLight();
       callCtrlRef.current?.cleanup();
       const ctrl = new ActiveCallController(callId);
       callCtrlRef.current = ctrl;
 
+      // Open CallOverlay IMMEDIATELY so tapping Call never appears unresponsive
+      setLocalStream(null);
+      setRemoteStream(null);
+      setCallSession({
+        callId,
+        chatId,
+        direction: 'outgoing',
+        type,
+        status: 'ringing',
+        peerId: peer.id,
+        peerName: peer.name,
+        peerHandle: `@${peer.username}`,
+        peerAvatar: peer.photoUrl,
+        peerInitial: peer.initial,
+        peerAvatarBg: peer.avatarBg,
+        peerAvatarInk: peer.avatarInk,
+        muted: false,
+        cameraOff: type === 'audio',
+        frontCamera: true,
+        speakerOn: true,
+        startedAt: Date.now(),
+        error: null,
+      });
+
       try {
         const local = await ctrl.acquireMedia(type);
         setLocalStream(local);
-        setRemoteStream(null);
-        setCallSession({
-          callId,
-          chatId,
-          direction: 'outgoing',
-          type,
-          status: 'ringing',
-          peerId: peer.id,
-          peerName: peer.name,
-          peerHandle: `@${peer.username}`,
-          peerAvatar: peer.photoUrl,
-          peerInitial: peer.initial,
-          peerAvatarBg: peer.avatarBg,
-          peerAvatarInk: peer.avatarInk,
-          muted: false,
-          cameraOff: type === 'audio',
-          frontCamera: true,
-          speakerOn: true,
-          startedAt: Date.now(),
-        });
 
         await ctrl.startOutgoing({
           callDoc: {
@@ -1344,8 +1460,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 status === 'declined'
                   ? `${peer.name} declined the call`
                   : status === 'missed'
-                  ? 'No answer'
-                  : 'Call ended',
+                    ? 'No answer'
+                    : 'Call ended',
                 'slate'
               );
               window.setTimeout(() => {
@@ -1365,13 +1481,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ctrl.cleanup();
         callCtrlRef.current = null;
         setLocalStream(null);
-        setCallSession(null);
-        showToast(
-          (err as Error).name === 'NotAllowedError'
-            ? 'Camera/Microphone permission denied. Enable it in Android Settings.'
-            : formatFirebaseError(err),
-          'gold'
-        );
+        const errName = (err as Error)?.name || '';
+        const errCode = (err as { code?: string })?.code || '';
+        const friendly =
+          errName === 'NotAllowedError' || errName === 'PermissionDeniedError'
+            ? type === 'video'
+              ? 'Camera/Microphone permission denied — allow Camera & Microphone in Android App Settings.'
+              : 'Microphone permission denied — allow Microphone in Android App Settings.'
+            : errName === 'NotFoundError'
+              ? 'No microphone or camera detected on this device.'
+              : errCode === 'permission-denied'
+                ? 'Call blocked by Firestore rules — make sure updated rules are deployed.'
+                : formatFirebaseError(err);
+        showToast(friendly, 'gold');
+        // Keep CallOverlay open so user clearly sees what failed
+        setCallSession((prev) => (prev ? { ...prev, error: friendly, status: 'ended' } : null));
       }
     },
     [currentUser, showToast]
@@ -1382,34 +1506,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const callDoc = incomingCall;
     setIncomingCall(null);
     stopRingtoneRef.current?.();
+    void hapticLight();
 
     const ctrl = new ActiveCallController(callDoc.callId);
     callCtrlRef.current = ctrl;
 
+    setLocalStream(null);
+    setRemoteStream(null);
+    setCallSession({
+      callId: callDoc.callId,
+      chatId: callDoc.chatId,
+      direction: 'incoming',
+      type: callDoc.type,
+      status: 'ringing',
+      peerId: callDoc.callerId,
+      peerName: callDoc.callerName,
+      peerHandle: callDoc.callerHandle ?? '',
+      peerAvatar: callDoc.callerAvatar,
+      peerInitial: callDoc.callerName.charAt(0).toUpperCase() || 'M',
+      peerAvatarBg: '#E6F6F6',
+      peerAvatarInk: '#0B6362',
+      muted: false,
+      cameraOff: callDoc.type === 'audio',
+      frontCamera: true,
+      speakerOn: true,
+      startedAt: Date.now(),
+      error: null,
+    });
+
     try {
       const local = await ctrl.acquireMedia(callDoc.type);
       setLocalStream(local);
-      setRemoteStream(null);
-      setCallSession({
-        callId: callDoc.callId,
-        chatId: callDoc.chatId,
-        direction: 'incoming',
-        type: callDoc.type,
-        status: 'connected',
-        peerId: callDoc.callerId,
-        peerName: callDoc.callerName,
-        peerHandle: callDoc.callerHandle ?? '',
-        peerAvatar: callDoc.callerAvatar,
-        peerInitial: callDoc.callerName.charAt(0).toUpperCase() || 'M',
-        peerAvatarBg: '#E6F6F6',
-        peerAvatarInk: '#0B6362',
-        muted: false,
-        cameraOff: callDoc.type === 'audio',
-        frontCamera: true,
-        speakerOn: true,
-        startedAt: Date.now(),
-        connectedAt: Date.now(),
-      });
+      setCallSession((prev) => (prev ? { ...prev, status: 'connected', connectedAt: Date.now() } : null));
 
       await ctrl.acceptIncoming({
         callDoc,
@@ -1426,19 +1554,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }, 400);
           }
         },
-        onConnectionFailed: (msg) => showToast(msg, 'slate'),
+        onConnectionFailed: (msg) => {
+          showToast(msg, 'slate');
+          setCallSession((prev) => (prev ? { ...prev, error: msg } : null));
+        },
       });
     } catch (err) {
       ctrl.cleanup();
       callCtrlRef.current = null;
       setLocalStream(null);
-      setCallSession(null);
-      showToast(
-        (err as Error).name === 'NotAllowedError'
-          ? 'Camera/Microphone permission denied. Enable it in Android Settings.'
-          : formatFirebaseError(err),
-        'gold'
-      );
+      const errName = (err as Error)?.name || '';
+      const friendly =
+        errName === 'NotAllowedError' || errName === 'PermissionDeniedError'
+          ? 'Microphone/Camera permission denied — allow it in Android App Settings.'
+          : formatFirebaseError(err);
+      showToast(friendly, 'gold');
+      setCallSession((prev) => (prev ? { ...prev, error: friendly, status: 'ended' } : null));
     }
   }, [incomingCall, currentUser, showToast]);
 
@@ -1451,6 +1582,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [incomingCall]);
 
   const endCall = useCallback(async () => {
+    stopRingbackRef.current?.();
+    stopRingbackRef.current = null;
     const ctrl = callCtrlRef.current;
     callCtrlRef.current = null;
     if (ctrl) await ctrl.hangUp('ended');
@@ -2970,6 +3103,118 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [setActiveTab, showToast]
   );
 
+  const createStory: AppContextValue['createStory'] = useCallback(
+    async ({ type, mediaUrl, text, bgStyle, caption, visibility, allowedUids }) => {
+      if (!db || !currentUser) return;
+      const now = Date.now();
+      const expiresAt = now + 24 * 60 * 60 * 1000;
+      try {
+        await addDoc(collection(db, 'stories'), {
+          authorId: currentUser.id,
+          authorName: currentUser.name,
+          authorUsername: currentUser.username,
+          authorInitial: currentUser.initial,
+          authorAvatarBg: currentUser.avatarBg,
+          authorAvatarInk: currentUser.avatarInk,
+          ...(currentUser.photoUrl ? { authorAvatar: currentUser.photoUrl } : {}),
+          type,
+          ...(mediaUrl ? { mediaUrl } : {}),
+          ...(text ? { text } : {}),
+          ...(bgStyle ? { bgStyle } : {}),
+          ...(caption?.trim() ? { caption: caption.trim() } : {}),
+          visibility,
+          allowedUids: visibility === 'specific' ? Array.from(new Set(allowedUids ?? [])) : [],
+          viewedBy: [],
+          createdAt: now,
+          expiresAt,
+        });
+        void hapticSuccess();
+        showToast('Story posted for 24h!');
+      } catch (err) {
+        showToast(formatFirebaseError(err), 'slate');
+        throw err;
+      }
+    },
+    [currentUser, showToast]
+  );
+
+  const deleteStory = useCallback(
+    async (storyId: string) => {
+      if (!db) return;
+      try {
+        await deleteDoc(doc(db, 'stories', storyId));
+        showToast('Story deleted', 'slate');
+      } catch (err) {
+        showToast(formatFirebaseError(err), 'slate');
+      }
+    },
+    [showToast]
+  );
+
+  const markStoryViewed = useCallback(
+    async (storyId: string) => {
+      if (!db || !currentUser) return;
+      try {
+        await updateDoc(doc(db, 'stories', storyId), {
+          viewedBy: arrayUnion(currentUser.id),
+        });
+      } catch {
+        // Ignore non-fatal view receipt failures
+      }
+    },
+    [currentUser]
+  );
+
+  const replyToStory = useCallback(
+    async (story: Story, text: string) => {
+      if (!db || !currentUser || !text.trim() || story.authorId === currentUser.id) return;
+      const author = rawUsers.find((u) => u.id === story.authorId);
+      const isPrivate = Boolean(
+        author?.isPrivateProfile ?? author?.settings?.privacy?.isPrivateProfile
+      );
+      const isFriend = approvedFriendIds.has(story.authorId);
+      if (isPrivate && !isFriend) {
+        showToast(
+          `@${story.authorUsername} has a private account — request to connect first.`,
+          'gold'
+        );
+        return;
+      }
+
+      const chatId = deterministicPairId(currentUser.id, story.authorId);
+      const chatRef = doc(db, 'chats', chatId);
+      const snap = await getDoc(chatRef);
+      if (!snap.exists()) {
+        await setDoc(chatRef, {
+          isGroup: false,
+          name: story.authorName,
+          handle: `@${story.authorUsername}`,
+          initial: story.authorInitial,
+          avatarBg: story.authorAvatarBg,
+          avatarInk: story.authorAvatarInk,
+          ...(story.authorAvatar ? { photoUrl: story.authorAvatar } : {}),
+          memberIds: [currentUser.id, story.authorId],
+          online: true,
+          folder: 'Friends',
+          previewText: 'Replied to story',
+          previewType: 'text',
+          isRead: true,
+          updatedAtMs: Date.now(),
+        });
+      }
+      const ok = await sendMessage(chatId, text.trim(), undefined, {
+        id: story.id,
+        senderName: `Replied to @${story.authorUsername}'s story`,
+        text: story.caption || story.text || `${story.type.toUpperCase()} story`,
+      });
+      if (ok) {
+        void hapticSuccess();
+        showToast(`Sent reply to @${story.authorUsername}`);
+      }
+    },
+    [currentUser, rawUsers, approvedFriendIds, sendMessage, showToast]
+  );
+
   const clearSharedPreview = useCallback(() => setSharedPreview(null), []);
 
   return (
@@ -3009,6 +3254,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         clearSharedPreview,
         qrScannerOpen,
         setQrScannerOpen,
+        storyViewerOpen,
+        setStoryViewerOpen,
+        createStory,
+        deleteStory,
+        markStoryViewed,
+        replyToStory,
         e2eeIdentity,
         e2eeBackupModalOpen,
         e2eeBackupMode,

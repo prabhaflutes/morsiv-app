@@ -146,13 +146,15 @@ export const CallOverlay: React.FC = () => {
 
   const isVideo = callSession.type === 'video';
   const statusLabel =
-    callSession.status === 'connected'
-      ? formatElapsed(elapsedSec)
-      : callSession.status === 'ringing'
-        ? callSession.direction === 'outgoing'
-          ? 'Ringing...'
-          : 'Connecting...'
-        : callSession.status;
+    callSession.error
+      ? 'Could not connect'
+      : callSession.status === 'connected'
+        ? formatElapsed(elapsedSec)
+        : callSession.status === 'ringing'
+          ? callSession.direction === 'outgoing'
+            ? 'Calling...'
+            : 'Connecting...'
+          : callSession.status;
 
   return (
     <div className="fixed inset-0 z-[80] flex flex-col bg-[#0F172A] text-white animate-fade-in">
@@ -183,7 +185,7 @@ export const CallOverlay: React.FC = () => {
           End-to-End Encrypted
         </span>
         {callSession.error && (
-          <div className="rounded-xl bg-rose-500/90 px-3 py-1.5 text-center text-xs font-semibold">
+          <div className="w-full max-w-xs rounded-2xl border border-rose-300/40 bg-rose-600/95 px-4 py-3 text-center text-xs font-semibold leading-snug shadow-lg">
             {callSession.error}
           </div>
         )}
